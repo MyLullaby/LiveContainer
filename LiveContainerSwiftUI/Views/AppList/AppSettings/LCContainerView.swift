@@ -14,6 +14,7 @@ protocol LCContainerViewDelegate {
     
     func getSettingsBundle() -> Bundle?
     func getContainerURL(container: LCContainer) -> URL
+    func getManagedKeychainURL(container: LCContainer) -> URL?
     func getBundleId() -> String
 }
 
@@ -26,6 +27,7 @@ struct LCContainerView : View {
     @StateObject private var removeContainerAlert = YesNoHelper()
     @StateObject private var deleteDataAlert = YesNoHelper()
     @StateObject private var removeKeychainAlert = YesNoHelper()
+    @StateObject private var removeManagedKeychainAlert = YesNoHelper()
     @StateObject private var regenerateIDFVAlert = YesNoHelper()
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sharedModel : SharedModel
@@ -155,6 +157,12 @@ struct LCContainerView : View {
                             Text("lc.settings.cleanKeychain".loc)
                         }
                         
+                        Button(role:.destructive) {
+                            Task { await cleanUpManagedKeychain() }
+                        } label: {
+                            Text("lc.container.removeManagedKeychain".loc)
+                        }
+                        
                         if(container.storageBookMark == nil) {
                             Button(role:.destructive) {
                                 Task { await removeContainer() }
@@ -232,6 +240,19 @@ struct LCContainerView : View {
             }
         } message: {
             Text("lc.container.removeKeychainDesc".loc)
+        }
+        
+        .alert("lc.container.removeManagedKeychain".loc, isPresented: $removeManagedKeychainAlert.show) {
+            Button(role: .destructive) {
+                removeManagedKeychainAlert.close(result: true)
+            } label: {
+                Text("lc.common.delete".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                removeManagedKeychainAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.container.removeManagedKeychainDesc".loc)
         }
         
         .alert("lc.container.regenerateIDFV".loc, isPresented: $regenerateIDFVAlert.show) {
@@ -346,6 +367,34 @@ struct LCContainerView : View {
         }
         
         LCUtils.removeAppKeychain(dataUUID: container.folderName)
+    }
+    
+    func cleanUpManagedKeychain() async {
+        if let usingLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
+            errorInfo = "lc.container.inUseBy %@".localizeWithFormat(usingLC)
+            errorShow = true
+            return
+        }
+        guard let ans = await removeManagedKeychainAlert.open(), ans else {
+            return
+        }
+        
+        do {
+            let fm = FileManager.default
+            var targets: [URL] = []
+            if let managedURL = delegate.getManagedKeychainURL(container: container) {
+                targets.append(managedURL)
+            }
+            targets.append(container.containerURL.appendingPathComponent("Library/LCManagedKeychain", isDirectory: true))
+            for url in targets where fm.fileExists(atPath: url.path) {
+                try fm.removeItem(at: url)
+            }
+            successInfo = "lc.container.removeManagedKeychainSuccess".loc
+            successShow = true
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
     }
     
     func deleteData() async {

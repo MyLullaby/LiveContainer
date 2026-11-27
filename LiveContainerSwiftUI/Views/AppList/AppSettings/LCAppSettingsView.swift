@@ -964,6 +964,13 @@ extension LCAppSettingsView : LCContainerViewDelegate {
         return container.containerURL
     }
     
+    func getManagedKeychainURL(container: LCContainer) -> URL? {
+        let owner = model.uiIsShared
+            ? LCPath.lcGroupDocPath.path
+            : LCPath.docPath.deletingLastPathComponent().path
+        return LCSharedUtils.managedKeychainURL(app: appInfo.relativeBundlePath, container: container.folderName, owner: owner)
+    }
+    
 }
 
 extension LCAppSettingsView : LCSelectContainerViewDelegate {

@@ -15588,6 +15588,75 @@
         }
       }
     },
+    "lc.container.removeManagedKeychain" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Simulated Keychain"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除模拟钥匙串"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除模擬鑰匙圈"
+          }
+        }
+      }
+    },
+    "lc.container.removeManagedKeychainDesc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This will delete the LC simulated keychain data for this container without affecting the system keychain or other containers."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这将删除当前容器的 LC 模拟钥匙串数据，不会影响系统钥匙串或其他容器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這將刪除目前容器的 LC 模擬鑰匙圈資料，不會影響系統鑰匙圈或其他容器。"
+          }
+        }
+      }
+    },
+    "lc.container.removeManagedKeychainSuccess" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simulated keychain deleted."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模拟钥匙串已删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模擬鑰匙圈已刪除。"
+          }
+        }
+      }
+    },
     "lc.container.spoofIdentifierForVendor" : {
       "extractionState" : "stale",
       "localizations" : {
