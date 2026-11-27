@@ -975,7 +975,7 @@ extension LCAppSettingsView : LCSelectContainerViewDelegate {
         }
         
         for folderName in containers {
-            let newContainer = LCContainer(folderName: folderName, name: folderName, isShared: false)
+            let newContainer = LCContainer(folderName: folderName, name: folderName, isShared: false, spoofIdentifierForVendor: false)
             newContainer.loadName()
             if newContainer.keychainGroupId == -1 {
                 // assign keychain group for old containers
@@ -991,6 +991,7 @@ extension LCAppSettingsView : LCSelectContainerViewDelegate {
                     errorShow = true
                     return
                 }
+                newContainer.applyLegacyHostIDFVIfNeeded()
                 newContainer.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: freeKeyChainGroup)
             }
 

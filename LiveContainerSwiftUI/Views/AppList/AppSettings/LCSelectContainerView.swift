@@ -106,8 +106,8 @@ struct LCSelectContainerView : View{
         }
         
         unusedContainers = unusedFolders.map { folder in
-            let ans = LCContainer(folderName: folder, name: folder, isShared: false)
-            ans.loadName()
+            let ans = LCContainer(folderName: folder, name: folder, isShared: false, spoofIdentifierForVendor: false)
+            ans.loadName(migrateIDFV: false)
             return ans;
         }
         

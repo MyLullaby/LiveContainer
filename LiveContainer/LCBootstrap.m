@@ -573,6 +573,26 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     NSString* containerInfoPath = [newHomePath stringByAppendingPathComponent:@"LCContainerInfo.plist"];
     guestContainerInfo = [NSDictionary dictionaryWithContentsOfFile:containerInfoPath];
+    if (!isSideStore && guestContainerInfo) {
+        NSString *existingIDFV = guestContainerInfo[@"spoofedIdentifierForVendor"];
+        BOOL hasValidIDFV = [existingIDFV isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:existingIDFV] != nil;
+        if (!hasValidIDFV) {
+            NSString *currentIDFV = UIDevice.currentDevice.identifierForVendor.UUIDString;
+            if (currentIDFV.length > 0) {
+                NSMutableDictionary *migrated = guestContainerInfo.mutableCopy;
+                migrated[@"spoofIdentifierForVendor"] = @YES;
+                migrated[@"spoofedIdentifierForVendor"] = currentIDFV;
+                guestContainerInfo = migrated.copy;
+                NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:guestContainerInfo
+                                                                               format:NSPropertyListBinaryFormat_v1_0
+                                                                              options:0
+                                                                                error:nil];
+                if (plistData) {
+                    [plistData writeToFile:containerInfoPath atomically:YES];
+                }
+            }
+        }
+    }
     
     [LCSharedUtils setContainerUsingByLC:lcAppUrlScheme folderName:dataUUID auditToken:0];
 
@@ -633,10 +653,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     EnvironmentGuestHooksInit(hideLiveContainer);
     DyldHooksInit(hideLiveContainer, hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
     
-    if([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
+    if(!isSideStore && [guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
         NSString* idForVendorStr = guestContainerInfo[@"spoofedIdentifierForVendor"];
         if([idForVendorStr isKindOfClass:NSString.class]) {
-            NSUUID* idForVendorUUID = [[NSUUID UUID] initWithUUIDString:idForVendorStr];
+            NSUUID* idForVendorUUID = [[NSUUID alloc] initWithUUIDString:idForVendorStr];
             if(idForVendorUUID) {
                 IDFVHookInit(idForVendorUUID);
             }

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import UIKit
 
 class LCContainer : ObservableObject, Hashable {
     @Published var folderName : String
@@ -66,12 +67,17 @@ class LCContainer : ObservableObject, Hashable {
         }
     }
     
-    init(folderName: String, name: String, isShared : Bool, isolateAppGroup: Bool = false, spoofIdentifierForVendor: Bool = false, bookmarkData: Data? = nil, resolvedContainerURL: URL? = nil) {
+    init(folderName: String, name: String, isShared : Bool, isolateAppGroup: Bool = false, spoofIdentifierForVendor: Bool = true, spoofedIdentifier: String? = nil, bookmarkData: Data? = nil, resolvedContainerURL: URL? = nil) {
         self.folderName = folderName
         self.name = name
         self.isShared = isShared
         self.isolateAppGroup = isolateAppGroup
         self.spoofIdentifierForVendor = spoofIdentifierForVendor
+        if let spoofedIdentifier {
+            self.spoofedIdentifier = spoofedIdentifier
+        } else if spoofIdentifierForVendor {
+            self.spoofedIdentifier = UUID().uuidString
+        }
         self.storageBookMark = bookmarkData
         self.resolvedContainerURL = resolvedContainerURL
     }
@@ -109,14 +115,67 @@ class LCContainer : ObservableObject, Hashable {
                 try fm.createDirectory(at: infoDictUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
             }
             
-            let plistInfo = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoDictUrl), format: nil)
-            if let plistInfo = plistInfo as? [String : Any] {
-                isolateAppGroup = plistInfo["isolateAppGroup"] as? Bool ?? false
-                spoofIdentifierForVendor = plistInfo["spoofIdentifierForVendor"] as? Bool ?? false
-                spoofedIdentifier = plistInfo["spoofedIdentifierForVendor"] as? String
+            if fm.fileExists(atPath: infoDictUrl.path) {
+                let plistInfo = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoDictUrl), format: nil)
+                if let plistInfo = plistInfo as? [String : Any] {
+                    self.infoDict = plistInfo
+                    applyInfoDict(plistInfo, persistMigration: true)
+                }
+            } else {
+                // Brand new external container without LCContainerInfo.plist
+                spoofedIdentifier = UUID().uuidString
+                spoofIdentifierForVendor = true
             }
         } catch {
             
+        }
+    }
+    
+    private func writeInfoPlist(_ dict: [String: Any]) {
+        do {
+            let fm = FileManager.default
+            if(!fm.fileExists(atPath: infoDictUrl.deletingLastPathComponent().path)) {
+                try fm.createDirectory(at: infoDictUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
+            
+            let plistData = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+            try plistData.write(to: infoDictUrl, options: .atomic)
+        } catch {
+            
+        }
+    }
+    
+    private func applyInfoDict(_ plistInfo: [String: Any], persistMigration: Bool) {
+        isolateAppGroup = plistInfo["isolateAppGroup"] as? Bool ?? false
+        let existingIDFV = plistInfo["spoofedIdentifierForVendor"] as? String
+        let hasValidIDFV = existingIDFV.flatMap(UUID.init(uuidString:)) != nil
+        if hasValidIDFV {
+            spoofedIdentifier = existingIDFV
+            spoofIdentifierForVendor = plistInfo["spoofIdentifierForVendor"] as? Bool ?? false
+        } else if let hostIDFV = UIDevice.current.identifierForVendor?.uuidString {
+            spoofedIdentifier = hostIDFV
+            spoofIdentifierForVendor = true
+            if persistMigration {
+                var migrated = plistInfo
+                migrated["spoofIdentifierForVendor"] = true
+                migrated["spoofedIdentifierForVendor"] = hostIDFV
+                infoDict = migrated
+                writeInfoPlist(migrated)
+            }
+        } else {
+            spoofedIdentifier = nil
+            spoofIdentifierForVendor = plistInfo["spoofIdentifierForVendor"] as? Bool ?? false
+        }
+    }
+    
+    func applyLegacyHostIDFVIfNeeded() {
+        let hasValidIDFV = spoofedIdentifier.flatMap(UUID.init(uuidString:)) != nil
+        guard !hasValidIDFV else {
+            return
+        }
+        if let hostIDFV = UIDevice.current.identifierForVendor?.uuidString {
+            spoofedIdentifier = hostIDFV
+            spoofIdentifierForVendor = true
         }
     }
     
@@ -143,16 +202,8 @@ class LCContainer : ObservableObject, Hashable {
             infoDict!["spoofedIdentifierForVendor"] = spoofedIdentifier
         }
         
-        do {
-            let fm = FileManager.default
-            if(!fm.fileExists(atPath: infoDictUrl.deletingLastPathComponent().path)) {
-                try fm.createDirectory(at: infoDictUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
-            }
-            
-            let plistData = try PropertyListSerialization.data(fromPropertyList: infoDict as Any, format: .binary, options: 0)
-            try plistData.write(to: infoDictUrl)
-        } catch {
-            
+        if let infoDict {
+            writeInfoPlist(infoDict)
         }
     }
     
@@ -160,15 +211,13 @@ class LCContainer : ObservableObject, Hashable {
         infoDict = NSDictionary(contentsOf: infoDictUrl) as? [String : Any]
     }
 
-    func loadName() {
+    func loadName(migrateIDFV: Bool = true) {
         reloadInfoPlist()
         guard let infoDict else {
             return
         }
         name = infoDict["name"] as? String ?? "ERROR"
-        isolateAppGroup = infoDict["isolateAppGroup"] as? Bool ?? false
-        spoofIdentifierForVendor = infoDict["spoofIdentifierForVendor"] as? Bool ?? false
-        spoofedIdentifier = infoDict["spoofedIdentifierForVendor"] as? String
+        applyInfoDict(infoDict, persistMigration: migrateIDFV)
     }
     
     static func == (lhs: LCContainer, rhs: LCContainer) -> Bool {
@@ -184,7 +233,7 @@ extension LCAppInfo {
     var containers : [LCContainer] {
         get {
             if self is BuiltInSideStoreAppInfo {
-                let container = LCContainer(folderName: "", name: "SideStore", isShared: false)
+                let container = LCContainer(folderName: "", name: "SideStore", isShared: false, spoofIdentifierForVendor: false)
                 container.resolvedContainerURL = LCPath.docPath.appendingPathComponent("SideStore")
                 return [container]
             }
@@ -202,6 +251,10 @@ extension LCAppInfo {
             return dictArr.map{ dict in
                 let ans = LCContainer(infoDict: dict, isShared: isShared)
                 if upgrade {
+                    if let hostIDFV = UIDevice.current.identifierForVendor?.uuidString {
+                        ans.spoofedIdentifier = hostIDFV
+                        ans.spoofIdentifierForVendor = true
+                    }
                     ans.makeLCContainerInfoPlist(appIdentifier: bundleIdentifier()!, keychainGroupId: 0)
                 }
                 return ans

@@ -15519,6 +15519,75 @@
         }
       }
     },
+    "lc.container.regenerateIDFV" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Regenerate UUID"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新生成 UUID"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新產生 UUID"
+          }
+        }
+      }
+    },
+    "lc.container.regenerateIDFVConfirm" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generate & Replace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认生成并替换"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認產生並取代"
+          }
+        }
+      }
+    },
+    "lc.container.regenerateIDFVDesc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This will generate a new random identifierForVendor and replace the current value. Changing it may sign out the app or trigger security verification."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将生成一个新的随机 identifierForVendor 并替换当前值。修改此值可能会导致应用退出登录或触发安全验证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將產生一個新的隨機 identifierForVendor 並取代目前的值。修改此值可能會導致應用程式登出或觸發安全驗證。"
+          }
+        }
+      }
+    },
     "lc.container.spoofIdentifierForVendor" : {
       "extractionState" : "stale",
       "localizations" : {

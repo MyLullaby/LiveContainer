@@ -26,6 +26,7 @@ struct LCContainerView : View {
     @StateObject private var removeContainerAlert = YesNoHelper()
     @StateObject private var deleteDataAlert = YesNoHelper()
     @StateObject private var removeKeychainAlert = YesNoHelper()
+    @StateObject private var regenerateIDFVAlert = YesNoHelper()
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sharedModel : SharedModel
     @State private var typingContainerName : String = ""
@@ -99,6 +100,9 @@ struct LCContainerView : View {
                         Text("lc.container.spoofIdentifierForVendor".loc)
                     }
                     .onChange(of: container.spoofIdentifierForVendor) { newValue in
+                        if newValue, let spoofedIDFV = container.spoofedIdentifier {
+                            typingIDFV = spoofedIDFV
+                        }
                         saveContainer()
                     }
                     
@@ -110,6 +114,13 @@ struct LCContainerView : View {
                                 .onSubmit {
                                     saveIDFV()
                                 }
+                            Button {
+                                Task { await regenerateIDFV() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("lc.container.regenerateIDFV".loc)
                         }
                     }
                 }
@@ -222,6 +233,19 @@ struct LCContainerView : View {
         } message: {
             Text("lc.container.removeKeychainDesc".loc)
         }
+        
+        .alert("lc.container.regenerateIDFV".loc, isPresented: $regenerateIDFVAlert.show) {
+            Button(role: .destructive) {
+                regenerateIDFVAlert.close(result: true)
+            } label: {
+                Text("lc.container.regenerateIDFVConfirm".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                regenerateIDFVAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.container.regenerateIDFVDesc".loc)
+        }
         .onAppear() {
             container.reloadInfoPlist()
             if let spoofedIDFV = container.spoofedIdentifier {
@@ -241,6 +265,21 @@ struct LCContainerView : View {
             return
         }
         container.spoofedIdentifier = newIDFV.uuidString
+        saveContainer()
+    }
+    
+    func regenerateIDFV() async {
+        if let usingLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
+            errorInfo = "lc.container.inUseBy %@".localizeWithFormat(usingLC)
+            errorShow = true
+            return
+        }
+        guard let confirmed = await regenerateIDFVAlert.open(), confirmed else {
+            return
+        }
+        let newIDFV = UUID().uuidString
+        container.spoofedIdentifier = newIDFV
+        typingIDFV = newIDFV
         delegate.saveContainer(container: container)
     }
 
