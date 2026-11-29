@@ -575,7 +575,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .zIndex(999)
                 }
                 
-                // Host-level pure-drag & native UIMenu presenter bridge
+                // Host-level pure-drag, instant touch-down feedback & native UIMenu presenter bridge
                 LCSpringBoardHostGestureBridge(
                     isDisabled: false,
                     menuRequest: $nativeMenuRequest,
@@ -590,6 +590,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             }
                         }
                         return nil
+                    },
+                    onPressedChanged: { uid in
+                        if pressedAppId != uid {
+                            withAnimation(.easeOut(duration: uid != nil ? 0.08 : 0.16)) {
+                                pressedAppId = uid
+                            }
+                        }
                     },
                     onDragChanged: { uid, localPt in
                         if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
@@ -777,16 +784,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onTapGesture(count: 1) {
             guard launchingAppId != uid else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.easeOut(duration: 0.09)) {
-                pressedAppId = uid
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                    if pressedAppId == uid {
-                        pressedAppId = nil
-                    }
-                }
-            }
             Task { await launchSpringBoardApp(app, uid: uid) }
         }
         .frame(height: showLabel ? cellHeight : (iconSize + 12))
@@ -2227,10 +2224,44 @@ private struct LCSpringBoardFrameKey: PreferenceKey {
     }
 }
 
+private final class LCSpringBoardTouchDownRecognizer: UIGestureRecognizer {
+    var onTouchBegan: ((CGPoint) -> Void)?
+    var onTouchMoved: ((CGPoint) -> Void)?
+    var onTouchFinished: (() -> Void)?
+    
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if let touch = touches.first, let view = self.view {
+            onTouchBegan?(touch.location(in: view))
+        }
+        state = .possible
+    }
+    
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if let touch = touches.first, let view = self.view {
+            onTouchMoved?(touch.location(in: view))
+        }
+    }
+    
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        onTouchFinished?()
+        state = .failed
+    }
+    
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        onTouchFinished?()
+        state = .failed
+    }
+}
+
 private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var isDisabled: Bool
     @Binding var menuRequest: LCSpringBoardMenuRequest?
     var hitTestAppId: (CGPoint) -> String?
+    var onPressedChanged: (String?) -> Void
     var onDragChanged: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
     
@@ -2292,8 +2323,10 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         private weak var attachedVC: UIViewController?
         private weak var attachedHost: UIView?
         private var longPress: UILongPressGestureRecognizer?
+        private var touchDown: LCSpringBoardTouchDownRecognizer?
         private var menuTriggerButton: UIButton?
         private var lastPresentedMenuId: UUID?
+        private var pressedStartPoint: CGPoint = .zero
         private var activeDragId: String? = nil
         private var disabledScrollViews: [UIScrollView] = []
         
@@ -2312,18 +2345,36 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             lp.delegate = self
             host.addGestureRecognizer(lp)
             
-            let button = UIButton(type: .system)
-            button.backgroundColor = .clear
-            button.alpha = 0.02
-            button.isUserInteractionEnabled = false
-            button.showsMenuAsPrimaryAction = true
-            button.frame = .zero
-            host.addSubview(button)
+            let td = LCSpringBoardTouchDownRecognizer()
+            td.cancelsTouchesInView = false
+            td.delaysTouchesBegan = false
+            td.delegate = self
+            td.onTouchBegan = { [weak self] hostPt in
+                guard let self, let refView = self.bridgeView,
+                      self.attachedVC?.presentedViewController == nil,
+                      self.activeDragId == nil else { return }
+                let localPt = host.convert(hostPt, to: refView)
+                if let uid = self.parent.hitTestAppId(localPt) {
+                    self.pressedStartPoint = localPt
+                    self.parent.onPressedChanged(uid)
+                }
+            }
+            td.onTouchMoved = { [weak self] hostPt in
+                guard let self, let refView = self.bridgeView else { return }
+                let localPt = host.convert(hostPt, to: refView)
+                if hypot(localPt.x - self.pressedStartPoint.x, localPt.y - self.pressedStartPoint.y) > 14 {
+                    self.parent.onPressedChanged(nil)
+                }
+            }
+            td.onTouchFinished = { [weak self] in
+                self?.parent.onPressedChanged(nil)
+            }
+            host.addGestureRecognizer(td)
             
             attachedVC = vc
             attachedHost = host
             longPress = lp
-            menuTriggerButton = button
+            touchDown = td
         }
         
         func detach() {
@@ -2331,9 +2382,13 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             if let lp = longPress, let host = attachedHost {
                 host.removeGestureRecognizer(lp)
             }
+            if let td = touchDown, let host = attachedHost {
+                host.removeGestureRecognizer(td)
+            }
             menuTriggerButton?.removeFromSuperview()
             menuTriggerButton = nil
             longPress = nil
+            touchDown = nil
             attachedHost = nil
             attachedVC = nil
         }
@@ -2341,32 +2396,46 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         func presentNativeMenu(_ request: LCSpringBoardMenuRequest) {
             guard lastPresentedMenuId != request.id,
                   let host = attachedHost,
-                  let refView = bridgeView,
-                  let button = menuTriggerButton else {
+                  let refView = bridgeView else {
                 return
             }
             lastPresentedMenuId = request.id
+            parent.onPressedChanged(nil)
+            
+            // Recreate a fresh UIButton at the exact anchor rect so UIKit never reuses cached anchor geometry
+            menuTriggerButton?.removeFromSuperview()
             let converted = refView.convert(request.anchorRect, to: host)
+            let button = UIButton(type: .system)
+            button.backgroundColor = .clear
+            button.alpha = 0.02
+            button.showsMenuAsPrimaryAction = true
             button.frame = converted
             button.menu = request.menu
+            host.addSubview(button)
             host.bringSubviewToFront(button)
-            button.isUserInteractionEnabled = true
             host.layoutIfNeeded()
-            if #available(iOS 17.4, *) {
-                button.performPrimaryAction()
-            } else if let interaction = button.contextMenuInteraction {
-                let selector = NSSelectorFromString("_presentMenuAtLocation:")
-                if interaction.responds(to: selector) {
-                    interaction.perform(selector, with: NSValue(cgPoint: CGPoint(x: converted.width / 2, y: converted.height / 2)))
-                }
-            }
+            menuTriggerButton = button
+            
             DispatchQueue.main.async {
                 self.parent.menuRequest = nil
-                button.isUserInteractionEnabled = false
+                if #available(iOS 17.4, *) {
+                    button.performPrimaryAction()
+                } else if let interaction = button.contextMenuInteraction {
+                    let selector = NSSelectorFromString("_presentMenuAtLocation:")
+                    if interaction.responds(to: selector) {
+                        interaction.perform(selector, with: NSValue(cgPoint: CGPoint(x: converted.width / 2, y: converted.height / 2)))
+                    }
+                }
+                DispatchQueue.main.async {
+                    button.isUserInteractionEnabled = false
+                }
             }
         }
         
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === touchDown {
+                return true
+            }
             guard !parent.isDisabled,
                   let refView = bridgeView,
                   refView.window != nil,
@@ -2380,6 +2449,9 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         }
         
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === touchDown || otherGestureRecognizer === touchDown {
+                return true
+            }
             return activeDragId == nil
         }
         
