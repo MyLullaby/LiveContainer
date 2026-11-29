@@ -147,14 +147,10 @@ final class LCAppBannerRootView: UIView {
         containerLabel.text = model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc
         containerLabel.textColor = textColor
 
-        sharedBadge.isHidden = !model.uiIsShared
-        sharedBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
-        jitBadge.isHidden = !model.uiIsJITNeeded || model.uiIs32bit
-        jitBadge.backgroundColor = UIColor(named: "JITBadgeColor") ?? .systemPurple
-        lockBadge.isHidden = !model.uiIsLocked || model.uiIsHidden
-        lockBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
-        bit32Badge.isHidden = !model.uiIs32bit
-        bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
+        sharedBadge.isHidden = true
+        jitBadge.isHidden = true
+        lockBadge.isHidden = true
+        bit32Badge.isHidden = true
 
         visualBackgroundView.backgroundColor = dynamicColors
             ? mainColor.withAlphaComponent(0.5)
@@ -441,14 +437,10 @@ final class LCAppGridItemRootView: UIControl {
             nameLabel.shadowOffset = .zero
         }
 
-        sharedBadge.isHidden = !model.uiIsShared
-        sharedBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
-        jitBadge.isHidden = !model.uiIsJITNeeded || model.uiIs32bit
-        jitBadge.backgroundColor = UIColor(named: "JITBadgeColor") ?? .systemPurple
-        lockBadge.isHidden = !model.uiIsLocked || model.uiIsHidden
-        lockBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
-        bit32Badge.isHidden = !model.uiIs32bit
-        bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
+        sharedBadge.isHidden = true
+        jitBadge.isHidden = true
+        lockBadge.isHidden = true
+        bit32Badge.isHidden = true
 
         deleteButton.isHidden = !isEditing || model.uiIsShared
         setJiggling(isEditing)

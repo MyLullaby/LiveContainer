@@ -91,7 +91,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @ObservedObject private var wallpaperStore = LCWallpaperStore.shared
     @State private var isSpringBoardEditing = false
     @State private var springBoardPage = 0
+    @State private var draggingApp: LCAppModel? = nil
     @State private var draggingAppId: String? = nil
+    @State private var dragLocalPoint: CGPoint = .zero
+    @State private var lastEdgeFlipTime: Date = .distantPast
+    @State private var springBoardMenuApp: LCAppModel? = nil
+    @State private var springBoardRemarkApp: LCAppModel? = nil
+    @State private var springBoardRemarkText: String = ""
+    @State private var springBoardUninstallApp: LCAppModel? = nil
     @State private var springBoardSettingsSheet = false
     @State private var springBoardSourcesSheet = false
     @State private var springBoardTweaksSheet = false
@@ -358,6 +365,98 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             .navigationViewStyle(StackNavigationViewStyle())
         }
+        .confirmationDialog(
+            springBoardMenuApp?.preferredDisplayName ?? "",
+            isPresented: Binding(
+                get: { springBoardMenuApp != nil },
+                set: { if !$0 { springBoardMenuApp = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let app = springBoardMenuApp {
+                if app.uiContainers.count > 1 {
+                    ForEach(app.uiContainers, id: \.self) { container in
+                        Button(container == app.uiSelectedContainer ? "✓ \(container.name)" : container.name) {
+                            app.uiSelectedContainer = container
+                        }
+                    }
+                }
+                if !app.uiIsShared, let folderName = app.uiSelectedContainer?.folderName {
+                    Button("lc.appBanner.openDataFolder".loc) {
+                        if let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+                Button("lc.appBanner.editRemark".loc) {
+                    springBoardRemarkText = app.uiRemark
+                    springBoardRemarkApp = app
+                }
+                if #available(iOS 16.0, *) {
+                    let isMT = app.shouldLaunchInMultitaskMode
+                    Button(isMT ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc) {
+                        Task { await launchSpringBoardApp(app, multitask: !isMT) }
+                    }
+                }
+                let inDock = sharedAppSortManager.isInDock(app)
+                if inDock || sharedAppSortManager.dockAppIds.count < 4 {
+                    Button(inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            if inDock {
+                                sharedAppSortManager.unpinFromDock(app, toPage: springBoardPage)
+                            } else {
+                                sharedAppSortManager.pinToDock(app)
+                            }
+                        }
+                    }
+                }
+                Button("lc.tabView.settings".loc) {
+                    openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
+                }
+                Button("lc.springboard.editHomeScreen".loc) {
+                    enterSpringBoardEditMode()
+                }
+                if !app.uiIsShared {
+                    Button("lc.appBanner.uninstall".loc, role: .destructive) {
+                        springBoardUninstallApp = app
+                    }
+                }
+                Button("lc.common.cancel".loc, role: .cancel) {}
+            }
+        }
+        .alert("lc.appBanner.editRemark".loc, isPresented: Binding(
+            get: { springBoardRemarkApp != nil },
+            set: { if !$0 { springBoardRemarkApp = nil } }
+        )) {
+            TextField(springBoardRemarkApp?.displayName ?? "", text: $springBoardRemarkText)
+            Button("lc.common.cancel".loc, role: .cancel) {
+                springBoardRemarkApp = nil
+            }
+            Button("lc.common.save".loc) {
+                if let app = springBoardRemarkApp {
+                    app.uiRemark = springBoardRemarkText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                springBoardRemarkApp = nil
+            }
+        } message: {
+            Text("lc.appBanner.editRemarkDesc".loc)
+        }
+        .alert("lc.appBanner.confirmUninstallTitle".loc, isPresented: Binding(
+            get: { springBoardUninstallApp != nil },
+            set: { if !$0 { springBoardUninstallApp = nil } }
+        )) {
+            Button("lc.appBanner.uninstall".loc, role: .destructive) {
+                if let app = springBoardUninstallApp {
+                    uninstallSpringBoardApp(app)
+                }
+                springBoardUninstallApp = nil
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                springBoardUninstallApp = nil
+            }
+        } message: {
+            Text("lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(springBoardUninstallApp?.preferredDisplayName ?? ""))
+        }
 
     }
     
@@ -368,27 +467,31 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private var springBoardBody: some View {
         GeometryReader { geo in
             let isRegular = horizontalSizeClass == .regular
-            let hPadding: CGFloat = isRegular ? 28 : 16
-            let colSpacing: CGFloat = isRegular ? 16 : 12
-            let minColWidth: CGFloat = isRegular ? 88 : 74
+            let hPadding: CGFloat = isRegular ? 28 : 18
+            let colSpacing: CGFloat = isRegular ? 20 : 12
+            let rowSpacing: CGFloat = isRegular ? 18 : 12
+            let iconSize: CGFloat = isRegular ? 64 : 60
+            let cellHeight: CGFloat = iconSize + 28
+            let minColWidth: CGFloat = isRegular ? 92 : 76
             let availableWidth = max(200, geo.size.width - hPadding * 2)
             let cols = max(4, Int((availableWidth + colSpacing) / (minColWidth + colSpacing)))
-            let topBarHeight: CGFloat = isSpringBoardEditing ? 48 : 8
-            let dockReserved: CGFloat = 86
+            let topBarHeight: CGFloat = isSpringBoardEditing ? 52 : 8
+            let dockReserved: CGFloat = 84
             let dotsReserved: CGFloat = 24
             let availableGridHeight = max(120, geo.size.height - topBarHeight - dockReserved - dotsReserved - 16)
-            let rowStep: CGFloat = LCAppGridItemRootView.itemHeight + (isRegular ? 16 : 10)
+            let rowStep: CGFloat = cellHeight + rowSpacing
             let rows = max(2, Int(availableGridHeight / rowStep))
             let pageCapacity = max(1, cols * rows)
             let allApps = springBoardAllApps
             let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
             let totalPages = isSpringBoardEditing && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
+            let containerOrigin = geo.frame(in: .global).origin
             
             ZStack {
                 LCWallpaperBackgroundView()
                 
-                // Blank-area gestures: triple tap toggles hidden apps, single tap exits edit mode, long press enters edit mode
+                // Blank-area gestures
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 3) {
@@ -443,28 +546,31 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                     .onLongPressGesture(minimumDuration: 0.45) {
                                         enterSpringBoardEditMode()
                                     }
-                                    .onDrop(of: [.text], delegate: LCSpringBoardPageDropDelegate(
-                                        pageIndex: pageIndex,
-                                        draggingAppId: $draggingAppId,
-                                        allApps: allApps,
-                                        pageCapacity: pageCapacity
-                                    ))
                                 
-                                LazyVGrid(columns: columns, spacing: isRegular ? 16 : 10) {
+                                LazyVGrid(columns: columns, spacing: rowSpacing) {
                                     ForEach(pageApps, id: \.self) { app in
                                         let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
                                         springBoardAppCell(
                                             app: app,
                                             uid: uid,
-                                            pageIndex: pageIndex,
+                                            iconSize: iconSize,
                                             showLabel: true,
+                                            containerOrigin: containerOrigin,
+                                            containerSize: geo.size,
+                                            topBarHeight: topBarHeight,
+                                            hPadding: hPadding,
+                                            colSpacing: colSpacing,
+                                            cols: cols,
+                                            rowStep: rowStep,
                                             allApps: allApps,
-                                            pageCapacity: pageCapacity
+                                            pageCapacity: pageCapacity,
+                                            totalPages: totalPages
                                         )
                                     }
                                 }
                                 .padding(.horizontal, hPadding)
-                                .padding(.top, 8)
+                                .padding(.top, 10)
+                                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: sharedAppSortManager.springBoardPages)
                             }
                             .tag(pageIndex)
                         }
@@ -474,13 +580,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     
                     // Page dots
                     if totalPages > 1 {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 7) {
                             ForEach(0..<totalPages, id: \.self) { idx in
                                 Circle()
                                     .fill((wallpaperStore.useLightText ? Color.white : Color.primary).opacity(springBoardPage == idx ? 0.95 : 0.32))
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: 6.5, height: 6.5)
                                     .onTapGesture {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                        withAnimation(.easeInOut(duration: 0.22)) {
                                             springBoardPage = idx
                                         }
                                     }
@@ -495,8 +601,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     if !layout.dock.isEmpty || isSpringBoardEditing {
                         springBoardDock(
                             dockApps: layout.dock,
+                            iconSize: iconSize,
+                            containerOrigin: containerOrigin,
+                            containerSize: geo.size,
+                            topBarHeight: topBarHeight,
+                            hPadding: hPadding,
+                            colSpacing: colSpacing,
+                            cols: cols,
+                            rowStep: rowStep,
                             allApps: allApps,
                             pageCapacity: pageCapacity,
+                            totalPages: totalPages,
                             isRegular: isRegular
                         )
                     } else {
@@ -504,31 +619,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 
-                // Left/Right edge page-flip drop zones while dragging in edit mode
-                if isSpringBoardEditing && draggingAppId != nil {
-                    HStack {
-                        if springBoardPage > 0 {
-                            Color.clear
-                                .frame(width: 28)
-                                .contentShape(Rectangle())
-                                .onDrop(of: [.text], delegate: LCSpringBoardEdgeFlipDelegate(
-                                    delta: -1,
-                                    maxPage: totalPages - 1,
-                                    currentPage: $springBoardPage
-                                ))
-                        }
-                        Spacer()
-                        if springBoardPage < totalPages - 1 {
-                            Color.clear
-                                .frame(width: 28)
-                                .contentShape(Rectangle())
-                                .onDrop(of: [.text], delegate: LCSpringBoardEdgeFlipDelegate(
-                                    delta: 1,
-                                    maxPage: totalPages - 1,
-                                    currentPage: $springBoardPage
-                                ))
-                        }
-                    }
+                // Floating dragged icon following finger at 120fps
+                if let draggingApp {
+                    LCSpringBoardIconContent(
+                        app: draggingApp,
+                        iconSize: iconSize,
+                        iconStyle: iconStyle,
+                        colorScheme: colorScheme,
+                        showLabel: false,
+                        useLightText: wallpaperStore.useLightText,
+                        isEditing: false,
+                        onDelete: nil
+                    )
+                    .scaleEffect(1.14)
+                    .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                    .position(dragLocalPoint)
+                    .allowsHitTesting(false)
+                    .zIndex(999)
                 }
             }
             .onChange(of: totalPages) { newTotal in
@@ -544,39 +651,250 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    private func handleSpringBoardDragChanged(
+        app: LCAppModel,
+        uid: String,
+        globalPoint: CGPoint,
+        containerOrigin: CGPoint,
+        containerSize: CGSize,
+        topBarHeight: CGFloat,
+        hPadding: CGFloat,
+        colSpacing: CGFloat,
+        cols: Int,
+        rowStep: CGFloat,
+        allApps: [LCAppModel],
+        pageCapacity: Int,
+        totalPages: Int
+    ) {
+        if !isSpringBoardEditing {
+            enterSpringBoardEditMode()
+        }
+        if draggingAppId != uid {
+            draggingApp = app
+            draggingAppId = uid
+        }
+        let localPt = CGPoint(x: globalPoint.x - containerOrigin.x, y: globalPoint.y - containerOrigin.y)
+        dragLocalPoint = localPt
+        
+        let dockHitTop = containerSize.height - 96
+        if localPt.y >= dockHitTop {
+            // Dragging inside Dock region
+            let dockCount = sharedAppSortManager.dockAppIds.count
+            if !sharedAppSortManager.dockAppIds.contains(uid) {
+                if dockCount < 4 {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                        sharedAppSortManager.pinToDock(uniqueId: uid)
+                    }
+                }
+            } else if dockCount > 1 {
+                let slotWidth = containerSize.width / CGFloat(max(1, dockCount))
+                let targetIdx = min(max(0, Int(localPt.x / slotWidth)), dockCount - 1)
+                let targetId = sharedAppSortManager.dockAppIds[targetIdx]
+                if targetId != uid {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                        sharedAppSortManager.moveDockApp(sourceId: uid, beforeTargetId: targetId)
+                    }
+                }
+            }
+            return
+        }
+        
+        // Edge auto-flip when dragging near left/right edge
+        let now = Date()
+        if localPt.x < 34, springBoardPage > 0, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
+            lastEdgeFlipTime = now
+            withAnimation(.easeInOut(duration: 0.25)) {
+                springBoardPage -= 1
+            }
+            return
+        }
+        if localPt.x > containerSize.width - 34, springBoardPage < totalPages - 1, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
+            lastEdgeFlipTime = now
+            withAnimation(.easeInOut(duration: 0.25)) {
+                springBoardPage += 1
+            }
+            return
+        }
+        
+        // Reorder within / across current page
+        let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
+        let currentPageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
+        let availableWidth = max(200, containerSize.width - hPadding * 2)
+        let colStep = (availableWidth + colSpacing) / CGFloat(cols)
+        let col = min(max(0, Int((localPt.x - hPadding + colSpacing * 0.5) / colStep)), cols - 1)
+        let gridTop = topBarHeight + 10
+        let row = max(0, Int((localPt.y - gridTop) / rowStep))
+        let targetIdx = row * cols + col
+        
+        if targetIdx < currentPageApps.count {
+            if let targetUid = sharedAppSortManager.getUniqueIdentifier(for: currentPageApps[targetIdx]), targetUid != uid {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                    sharedAppSortManager.moveSpringBoardApp(
+                        sourceId: uid,
+                        beforeTargetId: targetUid,
+                        onPage: springBoardPage,
+                        allApps: allApps,
+                        pageCapacity: pageCapacity
+                    )
+                }
+            }
+        } else {
+            // Dragged onto empty space on this page or onto the blank new page
+            let alreadyOnThisPage = currentPageApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }
+            if !alreadyOnThisPage {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                    sharedAppSortManager.moveSpringBoardAppToPage(
+                        sourceId: uid,
+                        pageIndex: springBoardPage,
+                        allApps: allApps,
+                        pageCapacity: pageCapacity
+                    )
+                }
+            }
+        }
+    }
+    
+    private func handleSpringBoardDragEnded() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            draggingApp = nil
+            draggingAppId = nil
+        }
+    }
+    
     @ViewBuilder
     private func springBoardAppCell(
         app: LCAppModel,
         uid: String,
-        pageIndex: Int?,
+        iconSize: CGFloat,
         showLabel: Bool,
+        containerOrigin: CGPoint,
+        containerSize: CGSize,
+        topBarHeight: CGFloat,
+        hPadding: CGFloat,
+        colSpacing: CGFloat,
+        cols: Int,
+        rowStep: CGFloat,
         allApps: [LCAppModel],
-        pageCapacity: Int
+        pageCapacity: Int,
+        totalPages: Int
     ) -> some View {
-        let base = LCAppBanner(
-            appModel: app,
-            delegate: self,
-            isGridMode: true,
-            isEditing: isSpringBoardEditing,
-            showLabel: showLabel,
-            useLightText: wallpaperStore.useLightText,
-            showDockPinAction: true
-        )
-        if isSpringBoardEditing {
-            base
-                .onDrag {
-                    draggingAppId = uid
-                    return NSItemProvider(object: uid as NSString)
+        let isDraggingThis = draggingAppId == uid
+        ZStack {
+            LCSpringBoardIconContent(
+                app: app,
+                iconSize: iconSize,
+                iconStyle: iconStyle,
+                colorScheme: colorScheme,
+                showLabel: showLabel,
+                useLightText: wallpaperStore.useLightText,
+                isEditing: isSpringBoardEditing,
+                onDelete: app.uiIsShared ? nil : {
+                    springBoardUninstallApp = app
                 }
-                .onDrop(of: [.text], delegate: LCSpringBoardItemDropDelegate(
-                    targetId: uid,
-                    targetPageIndex: pageIndex,
-                    draggingAppId: $draggingAppId,
-                    allApps: allApps,
-                    pageCapacity: pageCapacity
-                ))
-        } else {
-            base
+            )
+            .opacity(isDraggingThis ? 0.0 : 1.0)
+            
+            LCSpringBoardTouchOverlay(
+                isEditing: isSpringBoardEditing,
+                onTap: {
+                    if !isSpringBoardEditing {
+                        Task { await launchSpringBoardApp(app) }
+                    }
+                },
+                onLongPressMenu: {
+                    springBoardMenuApp = app
+                },
+                onDragChanged: { globalPoint in
+                    handleSpringBoardDragChanged(
+                        app: app,
+                        uid: uid,
+                        globalPoint: globalPoint,
+                        containerOrigin: containerOrigin,
+                        containerSize: containerSize,
+                        topBarHeight: topBarHeight,
+                        hPadding: hPadding,
+                        colSpacing: colSpacing,
+                        cols: cols,
+                        rowStep: rowStep,
+                        allApps: allApps,
+                        pageCapacity: pageCapacity,
+                        totalPages: totalPages
+                    )
+                },
+                onDragEnded: {
+                    handleSpringBoardDragEnded()
+                }
+            )
+            
+            if isSpringBoardEditing && !app.uiIsShared && !isDraggingThis {
+                VStack {
+                    HStack {
+                        Button {
+                            springBoardUninstallApp = app
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.black)
+                                .frame(width: 22, height: 22)
+                                .background(Color(white: 0.92, opacity: 0.92), in: Circle())
+                                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        }
+                        .offset(x: 2, y: -2)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .frame(height: showLabel ? (iconSize + 28) : (iconSize + 12))
+    }
+    
+    private func launchSpringBoardApp(_ app: LCAppModel, multitask: Bool? = nil) async {
+        if #available(iOS 16.0, *),
+           multitask == nil,
+           let currentDataFolder = app.uiSelectedContainer?.folderName,
+           MultitaskManager.isUsing(container: currentDataFolder) {
+            var found = false
+            if #available(iOS 16.1, *) {
+                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: currentDataFolder)
+            }
+            if !found {
+                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: currentDataFolder)
+            }
+            if found {
+                return
+            }
+        }
+        if app.appInfo.isLocked && !sharedModel.isHiddenAppUnlocked {
+            do {
+                if !(try await LCUtils.authenticateUser()) {
+                    return
+                }
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+                return
+            }
+        }
+        do {
+            try await app.runApp(multitask: multitask)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+    
+    private func uninstallSpringBoardApp(_ app: LCAppModel) {
+        do {
+            guard let bundlePath = app.appInfo.bundlePath() else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            try FileManager.default.removeItem(atPath: bundlePath)
+            sharedAppSortManager.unpinFromDock(app)
+            removeApp(app: app)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
     }
     
@@ -655,63 +973,76 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 exitSpringBoardEditMode()
             } label: {
                 Text("lc.common.done".loc)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(wallpaperStore.useLightText ? .white : .primary)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
                     .background(.ultraThinMaterial, in: Capsule())
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
     }
     
     private func springBoardPill(icon: String) -> some View {
         Image(systemName: icon)
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: 16, weight: .semibold))
             .foregroundColor(wallpaperStore.useLightText ? .white : .primary)
-            .frame(width: 34, height: 32)
+            .frame(width: 40, height: 36)
             .background(.ultraThinMaterial, in: Capsule())
     }
     
     private func springBoardDock(
         dockApps: [LCAppModel],
+        iconSize: CGFloat,
+        containerOrigin: CGPoint,
+        containerSize: CGSize,
+        topBarHeight: CGFloat,
+        hPadding: CGFloat,
+        colSpacing: CGFloat,
+        cols: Int,
+        rowStep: CGFloat,
         allApps: [LCAppModel],
         pageCapacity: Int,
+        totalPages: Int,
         isRegular: Bool
     ) -> some View {
-        HStack(spacing: isRegular ? 24 : 14) {
+        HStack(spacing: isRegular ? 26 : 16) {
             ForEach(dockApps, id: \.self) { app in
                 let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
                 springBoardAppCell(
                     app: app,
                     uid: uid,
-                    pageIndex: nil,
+                    iconSize: iconSize,
                     showLabel: false,
+                    containerOrigin: containerOrigin,
+                    containerSize: containerSize,
+                    topBarHeight: topBarHeight,
+                    hPadding: hPadding,
+                    colSpacing: colSpacing,
+                    cols: cols,
+                    rowStep: rowStep,
                     allApps: allApps,
-                    pageCapacity: pageCapacity
+                    pageCapacity: pageCapacity,
+                    totalPages: totalPages
                 )
-                .frame(width: 72)
+                .frame(width: iconSize + 12)
             }
             if isSpringBoardEditing && dockApps.count < 4 {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
                         (wallpaperStore.useLightText ? Color.white : Color.primary).opacity(0.35),
                         style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
                     )
-                    .frame(width: 60, height: 60)
-                    .padding(.vertical, 6)
-                    .onDrop(of: [.text], delegate: LCSpringBoardDockDropDelegate(draggingAppId: $draggingAppId))
+                    .frame(width: iconSize, height: iconSize)
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: LCAppGridItemRootView.dockItemHeight)
+        .frame(height: iconSize + 14)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
         .background(Color.clear)
-        .contentShape(Rectangle())
-        .onDrop(of: [.text], delegate: LCSpringBoardDockDropDelegate(draggingAppId: $draggingAppId))
     }
     
     func enterSpringBoardEditMode() {
@@ -724,6 +1055,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     private func exitSpringBoardEditMode() {
+        draggingApp = nil
         draggingAppId = nil
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             isSpringBoardEditing = false
@@ -1833,104 +2165,164 @@ extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
 }
 
-private struct LCSpringBoardItemDropDelegate: DropDelegate {
-    let targetId: String
-    let targetPageIndex: Int?
-    @Binding var draggingAppId: String?
-    let allApps: [LCAppModel]
-    let pageCapacity: Int
+private struct LCSpringBoardIconContent: View {
+    @ObservedObject var app: LCAppModel
+    let iconSize: CGFloat
+    let iconStyle: Int
+    let colorScheme: ColorScheme
+    let showLabel: Bool
+    let useLightText: Bool
+    let isEditing: Bool
+    let onDelete: (() -> Void)?
     
-    func dropEntered(info: DropInfo) {
-        guard let sourceId = draggingAppId, sourceId != targetId else { return }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            if let pageIndex = targetPageIndex {
-                LCAppSortManager.shared.moveSpringBoardApp(
-                    sourceId: sourceId,
-                    beforeTargetId: targetId,
-                    onPage: pageIndex,
-                    allApps: allApps,
-                    pageCapacity: pageCapacity
-                )
-            } else {
-                LCAppSortManager.shared.moveDockApp(sourceId: sourceId, beforeTargetId: targetId)
+    @State private var jiggleAngle: Double = 0
+    
+    var body: some View {
+        let isDark = iconStyle == 1 || (iconStyle == 2 && colorScheme == .dark)
+        let uiImage = app.appInfo.iconIsDarkIcon(isDark) ?? UIImage()
+        let isBusy = app.isSigningInProgress || app.isAppRunning
+        
+        VStack(spacing: 6) {
+            ZStack {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: iconSize, height: iconSize)
+                    .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous))
+                    .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                
+                if isBusy {
+                    RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                        .fill(Color.black.opacity(0.45))
+                        .frame(width: iconSize, height: iconSize)
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                }
+            }
+            .rotationEffect(.degrees(isEditing ? jiggleAngle : 0))
+            .onAppear {
+                updateJiggle(isEditing)
+            }
+            .onChange(of: isEditing) { editing in
+                updateJiggle(editing)
+            }
+            
+            if showLabel {
+                Text(app.preferredDisplayName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(useLightText ? .white : .primary)
+                    .shadow(color: useLightText ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+    
+    private func updateJiggle(_ editing: Bool) {
+        if editing {
+            jiggleAngle = -2.0
+            withAnimation(.easeInOut(duration: 0.14 + Double.random(in: 0...0.04)).repeatForever(autoreverses: true)) {
+                jiggleAngle = 2.0
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.12)) {
+                jiggleAngle = 0
             }
         }
     }
-    
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-    
-    func performDrop(info: DropInfo) -> Bool {
-        draggingAppId = nil
-        return true
-    }
 }
 
-private struct LCSpringBoardPageDropDelegate: DropDelegate {
-    let pageIndex: Int
-    @Binding var draggingAppId: String?
-    let allApps: [LCAppModel]
-    let pageCapacity: Int
+private struct LCSpringBoardTouchOverlay: UIViewRepresentable {
+    var isEditing: Bool
+    var onTap: () -> Void
+    var onLongPressMenu: () -> Void
+    var onDragChanged: (CGPoint) -> Void
+    var onDragEnded: () -> Void
     
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
     }
     
-    func performDrop(info: DropInfo) -> Bool {
-        guard let sourceId = draggingAppId else { return false }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            LCAppSortManager.shared.moveSpringBoardAppToPage(
-                sourceId: sourceId,
-                pageIndex: pageIndex,
-                allApps: allApps,
-                pageCapacity: pageCapacity
-            )
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = isEditing ? 0.08 : 0.30
+        longPress.allowableMovement = 1000
+        longPress.delegate = context.coordinator
+        tap.require(toFail: longPress)
+        
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(longPress)
+        context.coordinator.longPressGesture = longPress
+        return view
+    }
+    
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.longPressGesture?.minimumPressDuration = isEditing ? 0.08 : 0.30
+    }
+    
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: LCSpringBoardTouchOverlay
+        weak var longPressGesture: UILongPressGestureRecognizer?
+        private var startPoint: CGPoint = .zero
+        private var didStartDragging = false
+        
+        init(parent: LCSpringBoardTouchOverlay) {
+            self.parent = parent
         }
-        draggingAppId = nil
-        return true
-    }
-}
-
-private struct LCSpringBoardDockDropDelegate: DropDelegate {
-    @Binding var draggingAppId: String?
-    
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-    
-    func performDrop(info: DropInfo) -> Bool {
-        guard let sourceId = draggingAppId else { return false }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            LCAppSortManager.shared.pinToDock(uniqueId: sourceId)
+        
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            parent.onTap()
         }
-        draggingAppId = nil
-        return true
-    }
-}
-
-private struct LCSpringBoardEdgeFlipDelegate: DropDelegate {
-    private static var lastFlipTime: Date = .distantPast
-    let delta: Int
-    let maxPage: Int
-    @Binding var currentPage: Int
-    
-    func dropEntered(info: DropInfo) {
-        let now = Date()
-        guard now.timeIntervalSince(Self.lastFlipTime) > 0.55 else { return }
-        let next = min(max(0, currentPage + delta), maxPage)
-        guard next != currentPage else { return }
-        Self.lastFlipTime = now
-        withAnimation(.easeInOut(duration: 0.25)) {
-            currentPage = next
+        
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            let pt = gesture.location(in: nil)
+            switch gesture.state {
+            case .began:
+                startPoint = pt
+                didStartDragging = false
+                let feedback = UIImpactFeedbackGenerator(style: .medium)
+                feedback.impactOccurred()
+                if parent.isEditing {
+                    didStartDragging = true
+                    parent.onDragChanged(pt)
+                }
+            case .changed:
+                let dx = pt.x - startPoint.x
+                let dy = pt.y - startPoint.y
+                if !didStartDragging && hypot(dx, dy) > 8 {
+                    didStartDragging = true
+                }
+                if didStartDragging {
+                    parent.onDragChanged(pt)
+                }
+            case .ended:
+                if didStartDragging {
+                    parent.onDragEnded()
+                } else if !parent.isEditing {
+                    parent.onLongPressMenu()
+                }
+                didStartDragging = false
+            case .cancelled, .failed:
+                if didStartDragging {
+                    parent.onDragEnded()
+                }
+                didStartDragging = false
+            default:
+                break
+            }
         }
-    }
-    
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-    
-    func performDrop(info: DropInfo) -> Bool {
-        false
+        
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            // Allow horizontal swipe on TabView when not actively dragging an icon
+            return !didStartDragging
+        }
     }
 }
