@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import PhotosUI
 import SwiftUI
 import UserNotifications
 
@@ -55,6 +56,7 @@ struct LCSettingsView: View {
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) var iconStyle = 0
     @AppStorage("LCShowTweaksTab", store: LCUtils.appGroupUserDefault) var showTweaksTab = false
+    @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) var springBoardMode = true
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
@@ -204,6 +206,14 @@ struct LCSettingsView: View {
                 }
                 
                 Section{
+                    Toggle(isOn: $springBoardMode) {
+                        Text("lc.settings.springBoardMode".loc)
+                    }
+                    NavigationLink {
+                        LCWallpaperSettingsView()
+                    } label: {
+                        Text("lc.wallpaper.title".loc)
+                    }
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
                     }
@@ -214,7 +224,7 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.iconStyle".loc)
                     }
-                    if sharedModel.multiLCStatus != 2 {
+                    if sharedModel.multiLCStatus != 2 && !springBoardMode {
                         Toggle(isOn: $showTweaksTab) {
                             Text("lc.settings.showTweaksTab".loc)
                         }
@@ -759,6 +769,307 @@ struct LCSettingsView: View {
                 
                 onSideStoreCertificateCallback(certificateData: certData, password: password)
                 
+            }
+        }
+    }
+}
+
+enum LCWallpaperPreset: String, CaseIterable, Identifiable {
+    case aurora
+    case sunset
+    case ocean
+    case light
+    case system
+    case custom
+    
+    var id: String { rawValue }
+    
+    var displayName: String {
+        switch self {
+        case .aurora: return "lc.wallpaper.preset.aurora".loc
+        case .sunset: return "lc.wallpaper.preset.sunset".loc
+        case .ocean: return "lc.wallpaper.preset.ocean".loc
+        case .light: return "lc.wallpaper.preset.light".loc
+        case .system: return "lc.wallpaper.preset.system".loc
+        case .custom: return "lc.wallpaper.preset.custom".loc
+        }
+    }
+    
+    var defaultLightText: Bool {
+        switch self {
+        case .aurora, .sunset, .ocean, .custom: return true
+        case .light, .system: return false
+        }
+    }
+}
+
+final class LCWallpaperStore: ObservableObject {
+    static let shared = LCWallpaperStore()
+    
+    private let defaults = LCUtils.appGroupUserDefault
+    
+    @Published var preset: LCWallpaperPreset {
+        didSet {
+            defaults.set(preset.rawValue, forKey: "LCWallpaperPreset")
+            if preset != .custom {
+                useLightText = preset.defaultLightText
+            }
+        }
+    }
+    
+    @Published var blurRadius: Double {
+        didSet { defaults.set(blurRadius, forKey: "LCWallpaperBlur") }
+    }
+    
+    @Published var dimOpacity: Double {
+        didSet { defaults.set(dimOpacity, forKey: "LCWallpaperDim") }
+    }
+    
+    @Published var useLightText: Bool {
+        didSet { defaults.set(useLightText, forKey: "LCWallpaperLightText") }
+    }
+    
+    @Published var customImage: UIImage?
+    
+    private var customImageURL: URL {
+        let base = LCPath.lcGroupDocPath.path.isEmpty ? LCPath.docPath : LCPath.lcGroupDocPath
+        return base.appendingPathComponent("LCWallpaper.jpg")
+    }
+    
+    private init() {
+        let savedPreset = LCWallpaperPreset(rawValue: defaults.string(forKey: "LCWallpaperPreset") ?? "") ?? .aurora
+        self.preset = savedPreset
+        self.blurRadius = defaults.object(forKey: "LCWallpaperBlur") as? Double ?? 0
+        self.dimOpacity = defaults.object(forKey: "LCWallpaperDim") as? Double ?? 0.12
+        self.useLightText = defaults.object(forKey: "LCWallpaperLightText") as? Bool ?? savedPreset.defaultLightText
+        self.customImage = Self.loadImage(from: customImageURL)
+    }
+    
+    private static func loadImage(from url: URL) -> UIImage? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+    
+    func saveCustomImage(_ image: UIImage) {
+        let maxSide: CGFloat = 2400
+        let size = image.size
+        let scale = min(1.0, maxSide / max(size.width, size.height))
+        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let data = resized.jpegData(compressionQuality: 0.85) else { return }
+        try? FileManager.default.createDirectory(at: customImageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: customImageURL, options: .atomic)
+        DispatchQueue.main.async {
+            self.customImage = resized
+            self.preset = .custom
+        }
+    }
+    
+    func clearCustomImage() {
+        try? FileManager.default.removeItem(at: customImageURL)
+        customImage = nil
+        if preset == .custom {
+            preset = .aurora
+        }
+    }
+}
+
+struct LCWallpaperBackgroundView: View {
+    @ObservedObject var store = LCWallpaperStore.shared
+    
+    var body: some View {
+        ZStack {
+            wallpaperLayer
+                .blur(radius: store.blurRadius)
+                .scaleEffect(store.blurRadius > 0 ? 1.06 : 1.0)
+            
+            if store.preset != .system && store.dimOpacity > 0 {
+                (store.preset == .light ? Color.white : Color.black)
+                    .opacity(store.dimOpacity)
+            }
+        }
+        .ignoresSafeArea()
+    }
+    
+    @ViewBuilder
+    private var wallpaperLayer: some View {
+        switch store.preset {
+        case .aurora:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.06, green: 0.09, blue: 0.18), Color(red: 0.12, green: 0.11, blue: 0.30), Color(red: 0.05, green: 0.10, blue: 0.18)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(colors: [Color(red: 0.51, green: 0.55, blue: 0.97).opacity(0.75), .clear], center: UnitPoint(x: 0.2, y: 0.18), startRadius: 10, endRadius: 360)
+                RadialGradient(colors: [Color(red: 0.93, green: 0.28, blue: 0.60).opacity(0.62), .clear], center: UnitPoint(x: 0.85, y: 0.3), startRadius: 10, endRadius: 340)
+                RadialGradient(colors: [Color(red: 0.06, green: 0.65, blue: 0.91).opacity(0.68), .clear], center: UnitPoint(x: 0.5, y: 0.88), startRadius: 10, endRadius: 380)
+            }
+        case .sunset:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.18, green: 0.07, blue: 0.20), Color(red: 0.29, green: 0.10, blue: 0.21), Color(red: 0.10, green: 0.06, blue: 0.17)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                RadialGradient(colors: [Color(red: 0.98, green: 0.57, blue: 0.24).opacity(0.82), .clear], center: UnitPoint(x: 0.8, y: 0.2), startRadius: 10, endRadius: 350)
+                RadialGradient(colors: [Color(red: 0.96, green: 0.25, blue: 0.37).opacity(0.68), .clear], center: UnitPoint(x: 0.22, y: 0.45), startRadius: 10, endRadius: 360)
+                RadialGradient(colors: [Color(red: 0.55, green: 0.36, blue: 0.96).opacity(0.60), .clear], center: UnitPoint(x: 0.6, y: 0.9), startRadius: 10, endRadius: 360)
+            }
+        case .ocean:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.02, green: 0.09, blue: 0.15), Color(red: 0.04, green: 0.17, blue: 0.24), Color(red: 0.03, green: 0.10, blue: 0.13)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(colors: [Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.65), .clear], center: UnitPoint(x: 0.22, y: 0.2), startRadius: 10, endRadius: 360)
+                RadialGradient(colors: [Color(red: 0.18, green: 0.83, blue: 0.75).opacity(0.55), .clear], center: UnitPoint(x: 0.82, y: 0.72), startRadius: 10, endRadius: 360)
+            }
+        case .light:
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.93, green: 0.95, blue: 1.0), Color(red: 0.99, green: 0.95, blue: 0.97), Color(red: 0.88, green: 0.95, blue: 1.0)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(colors: [Color(red: 0.75, green: 0.86, blue: 1.0).opacity(0.85), .clear], center: UnitPoint(x: 0.2, y: 0.15), startRadius: 10, endRadius: 360)
+                RadialGradient(colors: [Color(red: 0.98, green: 0.81, blue: 0.91).opacity(0.8), .clear], center: UnitPoint(x: 0.82, y: 0.3), startRadius: 10, endRadius: 360)
+            }
+        case .system:
+            Color(UIColor.systemBackground)
+        case .custom:
+            if let image = store.customImage {
+                GeometryReader { geo in
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+            } else {
+                Color(UIColor.systemBackground)
+            }
+        }
+    }
+}
+
+struct LCWallpaperSettingsView: View {
+    @ObservedObject private var store = LCWallpaperStore.shared
+    @State private var showingPhotoPicker = false
+    
+    var body: some View {
+        Form {
+            Section {
+                ZStack {
+                    LCWallpaperBackgroundView()
+                    VStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(colors: [.purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 52, height: 52)
+                            .shadow(radius: 4)
+                        Text("LiveContainer")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(store.useLightText ? .white : .primary)
+                            .shadow(color: store.useLightText ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
+                    }
+                }
+                .frame(height: 160)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+            }
+            
+            Section {
+                Picker("lc.wallpaper.preset".loc, selection: $store.preset) {
+                    ForEach(LCWallpaperPreset.allCases.filter { $0 != .custom || store.customImage != nil }) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                
+                Button {
+                    showingPhotoPicker = true
+                } label: {
+                    Label("lc.wallpaper.choosePhoto".loc, systemImage: "photo.on.rectangle")
+                }
+                
+                if store.customImage != nil {
+                    Button(role: .destructive) {
+                        store.clearCustomImage()
+                    } label: {
+                        Label("lc.wallpaper.removePhoto".loc, systemImage: "trash")
+                    }
+                }
+            }
+            
+            Section {
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("lc.wallpaper.blur".loc)
+                        Spacer()
+                        Text("\(Int(store.blurRadius))")
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $store.blurRadius, in: 0...20, step: 1)
+                }
+                
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("lc.wallpaper.dim".loc)
+                        Spacer()
+                        Text("\(Int(store.dimOpacity * 100))%")
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $store.dimOpacity, in: 0...0.6, step: 0.05)
+                }
+                
+                Toggle("lc.wallpaper.lightText".loc, isOn: $store.useLightText)
+            }
+        }
+        .navigationTitle("lc.wallpaper.title".loc)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingPhotoPicker) {
+            LCPhotoLibraryPicker { image in
+                store.saveCustomImage(image)
+            }
+        }
+    }
+}
+
+struct LCPhotoLibraryPicker: UIViewControllerRepresentable {
+    var onPick: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+    
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+    
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: LCPhotoLibraryPicker
+        init(_ parent: LCPhotoLibraryPicker) {
+            self.parent = parent
+        }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            parent.dismiss()
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                if let image = object as? UIImage {
+                    self.parent.onPick(image)
+                }
             }
         }
     }

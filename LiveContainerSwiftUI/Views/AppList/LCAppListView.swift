@@ -84,8 +84,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) private var iconStyle = 0
     @AppStorage("LCAppListGridMode", store: LCUtils.appGroupUserDefault) private var isGridMode = true
+    @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) private var springBoardMode = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    
+    @ObservedObject private var wallpaperStore = LCWallpaperStore.shared
+    @State private var isSpringBoardEditing = false
+    @State private var springBoardPage = 0
+    @State private var draggingAppId: String? = nil
+    @State private var springBoardSettingsSheet = false
+    @State private var springBoardSourcesSheet = false
+    @State private var springBoardTweaksSheet = false
+    @State private var springBoardWallpaperSheet = false
+    @State private var springBoardNavSheet = false
     
     @State private var isViewAppeared = false
     
@@ -139,6 +150,587 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     var body: some View {
+        Group {
+            if springBoardMode {
+                springBoardBody
+            } else {
+                classicNavigationBody
+                    .searchable(text: $searchContext.query)
+            }
+        }
+        .alert("lc.common.error".loc, isPresented: $errorShow){
+            Button("lc.common.ok".loc, action: {
+            })
+            Button("lc.common.copy".loc, action: {
+                copyError()
+            })
+        } message: {
+            Text(errorInfo)
+        }
+        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
+            Task { await startInstallApp(fileUrls[0]) }
+        }, onDismiss: {
+            choosingIPA = false
+        })
+        .betterFileImporter(isPresented: $choosingPlugin, types: UTType.lcPluginFileTypes, multiple: true, callback: { urls in
+            receivePlugins(urls)
+        }, onDismiss: { choosingPlugin = false })
+        .sheet(item: $pluginImport, onDismiss: { receivedPluginURL = nil }) { request in
+            LCPluginImportView(request: request)
+                .environmentObject(sharedModel)
+        }
+        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
+            ForEach(installOptions, id: \.self) { installOption in
+                Button(role: installOption.isReplace ? .destructive : nil, action: {
+                    installReplaceAlert.close(result: installOption)
+                }, label: {
+                    Text(installOption.isReplace ? installOption.nameOfFolderToInstall : "lc.appList.installAsNew".loc)
+                })
+            
+            }
+            Button(role: .cancel, action: {
+                installReplaceAlert.close(result: nil)
+            }, label: {
+                Text("lc.appList.abortInstallation".loc)
+            })
+        } message: {
+            Text("lc.appList.installReplaceTip".loc)
+        }
+        .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
+            Button(role: .destructive) {
+                runWhenMultitaskAlert.close(result: true)
+            } label: {
+                Text("lc.common.continue".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                runWhenMultitaskAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
+        }
+        .alert("lc.appList.generatedIconStyleSelector.title".loc, isPresented:$generatedIconStyleSelector.show) {
+            Button {
+                generatedIconStyleSelector.close(result: .Light)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.light".loc)
+            }
+            Button {
+                generatedIconStyleSelector.close(result: .Dark)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.dark".loc)
+            }
+            Button {
+                generatedIconStyleSelector.close(result: .Original)
+            } label: {
+                Text("lc.appList.generatedIconStyleSelector.original".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                generatedIconStyleSelector.close(result: nil)
+            }
+        }
+        .textFieldAlert(
+            isPresented: $webViewUrlInput.show,
+            title:  "lc.appList.enterUrlTip".loc,
+            text: $webViewUrlInput.initVal,
+            placeholder: "scheme://",
+            action: { newText in
+                webViewUrlInput.close(result: newText)
+            },
+            actionCancel: {_ in
+                webViewUrlInput.close(result: nil)
+            }
+        )
+        .textFieldAlert(
+            isPresented: $installUrlInput.show,
+            title:  "lc.appList.installUrlInputTip".loc,
+            text: $installUrlInput.initVal,
+            placeholder: "https://",
+            action: { newText in
+                installUrlInput.close(result: newText)
+            },
+            actionCancel: {_ in
+                installUrlInput.close(result: nil)
+            }
+        )
+        .sheet(isPresented: $jitAlert.show, onDismiss: {
+            jitAlert.close(result: false)
+        }) {
+            JITEnablingModal
+        }
+        .onChange(of: jitAlert.show) { newValue in
+            sharedModel.isJITModalOpen = newValue
+        }
+        .fullScreenCover(isPresented: $webViewOpened) {
+            LCWebView(url: $webViewURL, isPresent: $webViewOpened, itmsServicesHandler: { urlStr in
+                await installFromPlist(urlStr: urlStr)
+            })
+        }
+        .fullScreenCover(isPresented: $safariViewOpened) {
+            SafariView(url: $safariViewURL)
+        }
+        .sheet(isPresented: $helpPresent) {
+            LCHelpView(isPresent: $helpPresent)
+        }
+        .sheet(isPresented: $customSortViewPresent) {
+            LCCustomSortView()
+        }
+        .onAppear() {
+            if !isViewAppeared {
+                if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
+                    Task { await openWebView(urlString: webpageUrlStr) }
+                    UserDefaults.standard.set(nil, forKey: "webPageToOpen")
+                }
+                
+                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
+                sharedModel.deepLink = nil
+                handleURL(url: link)
+                isViewAppeared = true
+            }
+        }
+        .onChange(of: sharedModel.deepLink) { link in
+            guard sharedModel.selectedTab == .apps, let link else { return }
+            sharedModel.deepLink = nil
+            handleURL(url: link)
+        }
+        .onForeground { receivePendingPlugin() }
+        .onDrop(of: [.url], isTargeted: nil) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, error in
+                guard let url else { return }
+                Task {
+                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
+                        return
+                    }
+                    await openWebView(urlString: urlToOpen)
+                }
+            }
+            return true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
+            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
+                Task { await installFromUrl(urlStr: installUrl.absoluteString) }
+            }
+        }
+        .sheet(isPresented: $springBoardSettingsSheet) {
+            LCSettingsView()
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+        }
+        .sheet(isPresented: $springBoardSourcesSheet) {
+            LCSourcesView()
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+        }
+        .sheet(isPresented: $springBoardTweaksSheet) {
+            LCTweaksView()
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+        }
+        .sheet(isPresented: $springBoardWallpaperSheet) {
+            NavigationView {
+                LCWallpaperSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("lc.common.done".loc) {
+                                springBoardWallpaperSheet = false
+                            }
+                        }
+                    }
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+        }
+        .sheet(isPresented: $springBoardNavSheet, onDismiss: {
+            navigateTo = nil
+        }) {
+            NavigationView {
+                Group {
+                    if let navigateTo {
+                        navigateTo
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("lc.common.done".loc) {
+                            springBoardNavSheet = false
+                        }
+                    }
+                }
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+        }
+
+    }
+    
+    private var springBoardAllApps: [LCAppModel] {
+        sharedModel.isHiddenAppUnlocked ? (sharedModel.apps + sharedModel.hiddenApps) : sharedModel.apps
+    }
+    
+    private var springBoardBody: some View {
+        GeometryReader { geo in
+            let isRegular = horizontalSizeClass == .regular
+            let hPadding: CGFloat = isRegular ? 28 : 16
+            let colSpacing: CGFloat = isRegular ? 16 : 12
+            let minColWidth: CGFloat = isRegular ? 88 : 74
+            let availableWidth = max(200, geo.size.width - hPadding * 2)
+            let cols = max(4, Int((availableWidth + colSpacing) / (minColWidth + colSpacing)))
+            let topBarHeight: CGFloat = isSpringBoardEditing ? 48 : 8
+            let dockReserved: CGFloat = 86
+            let dotsReserved: CGFloat = 24
+            let availableGridHeight = max(120, geo.size.height - topBarHeight - dockReserved - dotsReserved - 16)
+            let rowStep: CGFloat = LCAppGridItemRootView.itemHeight + (isRegular ? 16 : 10)
+            let rows = max(2, Int(availableGridHeight / rowStep))
+            let pageCapacity = max(1, cols * rows)
+            let allApps = springBoardAllApps
+            let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
+            let totalPages = isSpringBoardEditing && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
+            let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
+            
+            ZStack {
+                LCWallpaperBackgroundView()
+                
+                // Blank-area gestures: triple tap toggles hidden apps, single tap exits edit mode, long press enters edit mode
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 3) {
+                        if sharedModel.isHiddenAppUnlocked {
+                            sharedModel.isHiddenAppUnlocked = false
+                        } else {
+                            Task { await authenticateUser() }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        if isSpringBoardEditing {
+                            exitSpringBoardEditMode()
+                        }
+                    }
+                    .onLongPressGesture(minimumDuration: 0.45) {
+                        enterSpringBoardEditMode()
+                    }
+                
+                VStack(spacing: 0) {
+                    if isSpringBoardEditing {
+                        springBoardEditHeader
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if installprogressVisible {
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(installProgressPercentage))
+                                .tint(wallpaperStore.useLightText ? .white : .accentColor)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                    } else {
+                        Spacer().frame(height: 8)
+                    }
+                    
+                    TabView(selection: $springBoardPage) {
+                        ForEach(0..<totalPages, id: \.self) { pageIndex in
+                            let pageApps = pageIndex < layout.pages.count ? layout.pages[pageIndex] : []
+                            ZStack(alignment: .top) {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 3) {
+                                        if sharedModel.isHiddenAppUnlocked {
+                                            sharedModel.isHiddenAppUnlocked = false
+                                        } else {
+                                            Task { await authenticateUser() }
+                                        }
+                                    }
+                                    .onTapGesture(count: 1) {
+                                        if isSpringBoardEditing {
+                                            exitSpringBoardEditMode()
+                                        }
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.45) {
+                                        enterSpringBoardEditMode()
+                                    }
+                                    .onDrop(of: [.text], delegate: LCSpringBoardPageDropDelegate(
+                                        pageIndex: pageIndex,
+                                        draggingAppId: $draggingAppId,
+                                        allApps: allApps,
+                                        pageCapacity: pageCapacity
+                                    ))
+                                
+                                LazyVGrid(columns: columns, spacing: isRegular ? 16 : 10) {
+                                    ForEach(pageApps, id: \.self) { app in
+                                        let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
+                                        springBoardAppCell(
+                                            app: app,
+                                            uid: uid,
+                                            pageIndex: pageIndex,
+                                            showLabel: true,
+                                            allApps: allApps,
+                                            pageCapacity: pageCapacity
+                                        )
+                                    }
+                                }
+                                .padding(.horizontal, hPadding)
+                                .padding(.top, 8)
+                            }
+                            .tag(pageIndex)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    
+                    // Page dots
+                    if totalPages > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(0..<totalPages, id: \.self) { idx in
+                                Circle()
+                                    .fill((wallpaperStore.useLightText ? Color.white : Color.primary).opacity(springBoardPage == idx ? 0.95 : 0.32))
+                                    .frame(width: 6, height: 6)
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            springBoardPage = idx
+                                        }
+                                    }
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    } else {
+                        Spacer().frame(height: 10)
+                    }
+                    
+                    // Transparent borderless Dock (up to 4 pinned apps, NO frosted box)
+                    if !layout.dock.isEmpty || isSpringBoardEditing {
+                        springBoardDock(
+                            dockApps: layout.dock,
+                            allApps: allApps,
+                            pageCapacity: pageCapacity,
+                            isRegular: isRegular
+                        )
+                    } else {
+                        Spacer().frame(height: 16)
+                    }
+                }
+                
+                // Left/Right edge page-flip drop zones while dragging in edit mode
+                if isSpringBoardEditing && draggingAppId != nil {
+                    HStack {
+                        if springBoardPage > 0 {
+                            Color.clear
+                                .frame(width: 28)
+                                .contentShape(Rectangle())
+                                .onDrop(of: [.text], delegate: LCSpringBoardEdgeFlipDelegate(
+                                    delta: -1,
+                                    maxPage: totalPages - 1,
+                                    currentPage: $springBoardPage
+                                ))
+                        }
+                        Spacer()
+                        if springBoardPage < totalPages - 1 {
+                            Color.clear
+                                .frame(width: 28)
+                                .contentShape(Rectangle())
+                                .onDrop(of: [.text], delegate: LCSpringBoardEdgeFlipDelegate(
+                                    delta: 1,
+                                    maxPage: totalPages - 1,
+                                    currentPage: $springBoardPage
+                                ))
+                        }
+                    }
+                }
+            }
+            .onChange(of: totalPages) { newTotal in
+                if springBoardPage >= newTotal {
+                    springBoardPage = max(0, newTotal - 1)
+                }
+            }
+        }
+        .onAppear {
+            if !didAppear {
+                onAppear()
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private func springBoardAppCell(
+        app: LCAppModel,
+        uid: String,
+        pageIndex: Int?,
+        showLabel: Bool,
+        allApps: [LCAppModel],
+        pageCapacity: Int
+    ) -> some View {
+        let base = LCAppBanner(
+            appModel: app,
+            delegate: self,
+            isGridMode: true,
+            isEditing: isSpringBoardEditing,
+            showLabel: showLabel,
+            useLightText: wallpaperStore.useLightText,
+            showDockPinAction: true
+        )
+        if isSpringBoardEditing {
+            base
+                .onDrag {
+                    draggingAppId = uid
+                    return NSItemProvider(object: uid as NSString)
+                }
+                .onDrop(of: [.text], delegate: LCSpringBoardItemDropDelegate(
+                    targetId: uid,
+                    targetPageIndex: pageIndex,
+                    draggingAppId: $draggingAppId,
+                    allApps: allApps,
+                    pageCapacity: pageCapacity
+                ))
+        } else {
+            base
+        }
+    }
+    
+    private var springBoardEditHeader: some View {
+        HStack(spacing: 10) {
+            if sharedModel.multiLCStatus != 2 {
+                if !installprogressVisible {
+                    Menu {
+                        Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
+                            choosingIPA = true
+                        }
+                        Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
+                            Task { await startInstallFromUrl() }
+                        }
+                        Button("导入插件", systemImage: "puzzlepiece.extension") {
+                            choosingPlugin = true
+                        }
+                    } label: {
+                        springBoardPill(icon: "plus")
+                    }
+                } else {
+                    ProgressView().progressViewStyle(.circular)
+                        .tint(wallpaperStore.useLightText ? .white : .primary)
+                        .padding(.horizontal, 8)
+                }
+            }
+            
+            Spacer()
+            
+            Button {
+                springBoardSettingsSheet = true
+            } label: {
+                springBoardPill(icon: "gearshape")
+            }
+            
+            Menu {
+                if UserDefaults.sideStoreExist() {
+                    Button {
+                        LCUtils.openSideStore(delegate: self)
+                    } label: {
+                        Label("SideStore", systemImage: "bolt.fill")
+                    }
+                }
+                if sharedModel.multiLCStatus != 2 {
+                    Button {
+                        springBoardSourcesSheet = true
+                    } label: {
+                        Label("lc.tabView.sources".loc, systemImage: "books.vertical")
+                    }
+                    Button {
+                        springBoardTweaksSheet = true
+                    } label: {
+                        Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
+                    }
+                }
+                Button {
+                    springBoardWallpaperSheet = true
+                } label: {
+                    Label("lc.wallpaper.title".loc, systemImage: "photo")
+                }
+                Button {
+                    Task { await onOpenWebViewTapped() }
+                } label: {
+                    Label("lc.appList.openLink".loc, systemImage: "link")
+                }
+                Button {
+                    helpPresent = true
+                } label: {
+                    Label("lc.helpView.title".loc, systemImage: "questionmark.circle")
+                }
+            } label: {
+                springBoardPill(icon: "ellipsis")
+            }
+            
+            Button {
+                exitSpringBoardEditMode()
+            } label: {
+                Text("lc.common.done".loc)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(wallpaperStore.useLightText ? .white : .primary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+    }
+    
+    private func springBoardPill(icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(wallpaperStore.useLightText ? .white : .primary)
+            .frame(width: 34, height: 32)
+            .background(.ultraThinMaterial, in: Capsule())
+    }
+    
+    private func springBoardDock(
+        dockApps: [LCAppModel],
+        allApps: [LCAppModel],
+        pageCapacity: Int,
+        isRegular: Bool
+    ) -> some View {
+        HStack(spacing: isRegular ? 24 : 14) {
+            ForEach(dockApps, id: \.self) { app in
+                let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
+                springBoardAppCell(
+                    app: app,
+                    uid: uid,
+                    pageIndex: nil,
+                    showLabel: false,
+                    allApps: allApps,
+                    pageCapacity: pageCapacity
+                )
+                .frame(width: 72)
+            }
+            if isSpringBoardEditing && dockApps.count < 4 {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(
+                        (wallpaperStore.useLightText ? Color.white : Color.primary).opacity(0.35),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                    )
+                    .frame(width: 60, height: 60)
+                    .padding(.vertical, 6)
+                    .onDrop(of: [.text], delegate: LCSpringBoardDockDropDelegate(draggingAppId: $draggingAppId))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: LCAppGridItemRootView.dockItemHeight)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+        .background(Color.clear)
+        .contentShape(Rectangle())
+        .onDrop(of: [.text], delegate: LCSpringBoardDockDropDelegate(draggingAppId: $draggingAppId))
+    }
+    
+    func enterSpringBoardEditMode() {
+        guard !isSpringBoardEditing else { return }
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isSpringBoardEditing = true
+        }
+    }
+    
+    private func exitSpringBoardEditMode() {
+        draggingAppId = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isSpringBoardEditing = false
+        }
+    }
+    
+    private var classicNavigationBody: some View {
         NavigationView {
             ScrollView {
                 NavigationLink(
@@ -363,161 +955,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
-        .alert("lc.common.error".loc, isPresented: $errorShow){
-            Button("lc.common.ok".loc, action: {
-            })
-            Button("lc.common.copy".loc, action: {
-                copyError()
-            })
-        } message: {
-            Text(errorInfo)
-        }
-        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            Task { await startInstallApp(fileUrls[0]) }
-        }, onDismiss: {
-            choosingIPA = false
-        })
-        .betterFileImporter(isPresented: $choosingPlugin, types: UTType.lcPluginFileTypes, multiple: true, callback: { urls in
-            receivePlugins(urls)
-        }, onDismiss: { choosingPlugin = false })
-        .sheet(item: $pluginImport, onDismiss: { receivedPluginURL = nil }) { request in
-            LCPluginImportView(request: request)
-                .environmentObject(sharedModel)
-        }
-        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
-            ForEach(installOptions, id: \.self) { installOption in
-                Button(role: installOption.isReplace ? .destructive : nil, action: {
-                    installReplaceAlert.close(result: installOption)
-                }, label: {
-                    Text(installOption.isReplace ? installOption.nameOfFolderToInstall : "lc.appList.installAsNew".loc)
-                })
-            
-            }
-            Button(role: .cancel, action: {
-                installReplaceAlert.close(result: nil)
-            }, label: {
-                Text("lc.appList.abortInstallation".loc)
-            })
-        } message: {
-            Text("lc.appList.installReplaceTip".loc)
-        }
-        .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
-            Button(role: .destructive) {
-                runWhenMultitaskAlert.close(result: true)
-            } label: {
-                Text("lc.common.continue".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel) {
-                runWhenMultitaskAlert.close(result: false)
-            }
-        } message: {
-            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
-        }
-        .alert("lc.appList.generatedIconStyleSelector.title".loc, isPresented:$generatedIconStyleSelector.show) {
-            Button {
-                generatedIconStyleSelector.close(result: .Light)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.light".loc)
-            }
-            Button {
-                generatedIconStyleSelector.close(result: .Dark)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.dark".loc)
-            }
-            Button {
-                generatedIconStyleSelector.close(result: .Original)
-            } label: {
-                Text("lc.appList.generatedIconStyleSelector.original".loc)
-            }
-            Button("lc.common.cancel".loc, role: .cancel) {
-                generatedIconStyleSelector.close(result: nil)
-            }
-        }
-        .textFieldAlert(
-            isPresented: $webViewUrlInput.show,
-            title:  "lc.appList.enterUrlTip".loc,
-            text: $webViewUrlInput.initVal,
-            placeholder: "scheme://",
-            action: { newText in
-                webViewUrlInput.close(result: newText)
-            },
-            actionCancel: {_ in
-                webViewUrlInput.close(result: nil)
-            }
-        )
-        .textFieldAlert(
-            isPresented: $installUrlInput.show,
-            title:  "lc.appList.installUrlInputTip".loc,
-            text: $installUrlInput.initVal,
-            placeholder: "https://",
-            action: { newText in
-                installUrlInput.close(result: newText)
-            },
-            actionCancel: {_ in
-                installUrlInput.close(result: nil)
-            }
-        )
-        .sheet(isPresented: $jitAlert.show, onDismiss: {
-            jitAlert.close(result: false)
-        }) {
-            JITEnablingModal
-        }
-        .onChange(of: jitAlert.show) { newValue in
-            sharedModel.isJITModalOpen = newValue
-        }
-        .fullScreenCover(isPresented: $webViewOpened) {
-            LCWebView(url: $webViewURL, isPresent: $webViewOpened, itmsServicesHandler: { urlStr in
-                await installFromPlist(urlStr: urlStr)
-            })
-        }
-        .fullScreenCover(isPresented: $safariViewOpened) {
-            SafariView(url: $safariViewURL)
-        }
-        .sheet(isPresented: $helpPresent) {
-            LCHelpView(isPresent: $helpPresent)
-        }
-        .sheet(isPresented: $customSortViewPresent) {
-            LCCustomSortView()
-        }
-        .onAppear() {
-            if !isViewAppeared {
-                if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
-                    Task { await openWebView(urlString: webpageUrlStr) }
-                    UserDefaults.standard.set(nil, forKey: "webPageToOpen")
-                }
-                
-                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
-                sharedModel.deepLink = nil
-                handleURL(url: link)
-                isViewAppeared = true
-            }
-        }
-        .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .apps, let link else { return }
-            sharedModel.deepLink = nil
-            handleURL(url: link)
-        }
-        .onForeground { receivePendingPlugin() }
-        .onDrop(of: [.url], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, error in
-                guard let url else { return }
-                Task {
-                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
-                        return
-                    }
-                    await openWebView(urlString: urlToOpen)
-                }
-            }
-            return true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
-            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
-                Task { await installFromUrl(urlStr: installUrl.absoluteString) }
-            }
-        }
-        .searchable(text: $searchContext.query)
-
     }
     
     var JITEnablingModal : some View {
@@ -1257,7 +1694,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     func openNavigationView(view: AnyView) {
         navigateTo = view
-        isNavigationActive = true
+        if springBoardMode {
+            springBoardNavSheet = true
+        } else {
+            isNavigationActive = true
+        }
     }
     
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle? {
@@ -1271,6 +1712,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     func closeNavigationView() {
         isNavigationActive = false
+        springBoardNavSheet = false
         navigateTo = nil
     }
     
@@ -1389,4 +1831,106 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
+}
+
+private struct LCSpringBoardItemDropDelegate: DropDelegate {
+    let targetId: String
+    let targetPageIndex: Int?
+    @Binding var draggingAppId: String?
+    let allApps: [LCAppModel]
+    let pageCapacity: Int
+    
+    func dropEntered(info: DropInfo) {
+        guard let sourceId = draggingAppId, sourceId != targetId else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            if let pageIndex = targetPageIndex {
+                LCAppSortManager.shared.moveSpringBoardApp(
+                    sourceId: sourceId,
+                    beforeTargetId: targetId,
+                    onPage: pageIndex,
+                    allApps: allApps,
+                    pageCapacity: pageCapacity
+                )
+            } else {
+                LCAppSortManager.shared.moveDockApp(sourceId: sourceId, beforeTargetId: targetId)
+            }
+        }
+    }
+    
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+    
+    func performDrop(info: DropInfo) -> Bool {
+        draggingAppId = nil
+        return true
+    }
+}
+
+private struct LCSpringBoardPageDropDelegate: DropDelegate {
+    let pageIndex: Int
+    @Binding var draggingAppId: String?
+    let allApps: [LCAppModel]
+    let pageCapacity: Int
+    
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+    
+    func performDrop(info: DropInfo) -> Bool {
+        guard let sourceId = draggingAppId else { return false }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            LCAppSortManager.shared.moveSpringBoardAppToPage(
+                sourceId: sourceId,
+                pageIndex: pageIndex,
+                allApps: allApps,
+                pageCapacity: pageCapacity
+            )
+        }
+        draggingAppId = nil
+        return true
+    }
+}
+
+private struct LCSpringBoardDockDropDelegate: DropDelegate {
+    @Binding var draggingAppId: String?
+    
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+    
+    func performDrop(info: DropInfo) -> Bool {
+        guard let sourceId = draggingAppId else { return false }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            LCAppSortManager.shared.pinToDock(uniqueId: sourceId)
+        }
+        draggingAppId = nil
+        return true
+    }
+}
+
+private struct LCSpringBoardEdgeFlipDelegate: DropDelegate {
+    private static var lastFlipTime: Date = .distantPast
+    let delta: Int
+    let maxPage: Int
+    @Binding var currentPage: Int
+    
+    func dropEntered(info: DropInfo) {
+        let now = Date()
+        guard now.timeIntervalSince(Self.lastFlipTime) > 0.55 else { return }
+        let next = min(max(0, currentPage + delta), maxPage)
+        guard next != currentPage else { return }
+        Self.lastFlipTime = now
+        withAnimation(.easeInOut(duration: 0.25)) {
+            currentPage = next
+        }
+    }
+    
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+    
+    func performDrop(info: DropInfo) -> Bool {
+        false
+    }
 }

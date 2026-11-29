@@ -76,6 +76,18 @@ class LCAppSortManager: ObservableObject {
         }
     }
     
+    @Published var dockAppIds: [String] {
+        didSet {
+            LCUtils.appGroupUserDefault.set(dockAppIds, forKey: "LCSpringBoardDockApps")
+        }
+    }
+    
+    @Published var springBoardPages: [[String]] {
+        didSet {
+            LCUtils.appGroupUserDefault.set(springBoardPages, forKey: "LCSpringBoardPages")
+        }
+    }
+    
     @Published var sortedApps : [LCAppModel] = []
     @Published var sortedHiddenApps : [LCAppModel] = []
     
@@ -84,6 +96,8 @@ class LCAppSortManager: ObservableObject {
     
     init() {
         self.customSortOrder = LCUtils.appGroupUserDefault.array(forKey: "LCCustomSortOrder") as? [String] ?? []
+        self.dockAppIds = LCUtils.appGroupUserDefault.array(forKey: "LCSpringBoardDockApps") as? [String] ?? []
+        self.springBoardPages = LCUtils.appGroupUserDefault.array(forKey: "LCSpringBoardPages") as? [[String]] ?? []
         
         DataManager.shared.model.$apps
             .sink { newValue in
@@ -132,6 +146,173 @@ class LCAppSortManager: ObservableObject {
             return false
         }
         return uniqueId == appUniqueId
+    }
+    
+    func isInDock(_ app: LCAppModel) -> Bool {
+        guard let uid = getUniqueIdentifier(for: app) else { return false }
+        return dockAppIds.contains(uid)
+    }
+    
+    @discardableResult
+    func pinToDock(_ app: LCAppModel, at index: Int? = nil) -> Bool {
+        guard let uid = getUniqueIdentifier(for: app) else { return false }
+        return pinToDock(uniqueId: uid, at: index)
+    }
+    
+    @discardableResult
+    func pinToDock(uniqueId uid: String, at index: Int? = nil) -> Bool {
+        var updated = dockAppIds
+        if let existingIdx = updated.firstIndex(of: uid) {
+            updated.remove(at: existingIdx)
+        } else if updated.count >= 4 {
+            return false
+        }
+        if let index, index >= 0, index <= updated.count {
+            updated.insert(uid, at: index)
+        } else {
+            updated.append(uid)
+        }
+        // Remove from pages when pinned to dock
+        var pages = springBoardPages
+        for i in pages.indices {
+            pages[i].removeAll { $0 == uid }
+        }
+        pages.removeAll { $0.isEmpty }
+        springBoardPages = pages
+        dockAppIds = updated
+        return true
+    }
+    
+    func unpinFromDock(_ app: LCAppModel, toPage pageIndex: Int? = nil) {
+        guard let uid = getUniqueIdentifier(for: app) else { return }
+        unpinFromDock(uniqueId: uid, toPage: pageIndex)
+    }
+    
+    func unpinFromDock(uniqueId uid: String, toPage pageIndex: Int? = nil) {
+        dockAppIds.removeAll { $0 == uid }
+        var pages = springBoardPages
+        for i in pages.indices {
+            pages[i].removeAll { $0 == uid }
+        }
+        let target = pageIndex ?? max(0, pages.count - 1)
+        while pages.count <= target {
+            pages.append([])
+        }
+        pages[target].append(uid)
+        springBoardPages = pages
+    }
+    
+    /// Reconcile saved SpringBoard pages & dock with the currently installed visible apps.
+    func reconciledSpringBoardLayout(for allApps: [LCAppModel], pageCapacity: Int) -> (pages: [[LCAppModel]], dock: [LCAppModel]) {
+        var appById: [String: LCAppModel] = [:]
+        var orderedIds: [String] = []
+        for app in allApps {
+            if let uid = getUniqueIdentifier(for: app) {
+                appById[uid] = app
+                orderedIds.append(uid)
+            }
+        }
+        
+        var seen = Set<String>()
+        var dock: [LCAppModel] = []
+        for uid in dockAppIds {
+            if let app = appById[uid], seen.insert(uid).inserted, dock.count < 4 {
+                dock.append(app)
+            }
+        }
+        
+        var pages: [[LCAppModel]] = []
+        for pageIds in springBoardPages {
+            var pageApps: [LCAppModel] = []
+            for uid in pageIds {
+                if let app = appById[uid], seen.insert(uid).inserted {
+                    pageApps.append(app)
+                }
+            }
+            if !pageApps.isEmpty {
+                pages.append(pageApps)
+            }
+        }
+        
+        let cap = max(1, pageCapacity)
+        let unassigned = orderedIds.filter { !seen.contains($0) }.compactMap { appById[$0] }
+        for app in unassigned {
+            if let lastIdx = pages.indices.last, pages[lastIdx].count < cap {
+                pages[lastIdx].append(app)
+            } else {
+                pages.append([app])
+            }
+        }
+        return (pages, dock)
+    }
+    
+    func syncSpringBoardPagesIfNeeded(for allApps: [LCAppModel], pageCapacity: Int) {
+        let layout = reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
+        let pageIds = layout.pages.map { $0.compactMap { getUniqueIdentifier(for: $0) } }
+        let validDockIds = layout.dock.compactMap { getUniqueIdentifier(for: $0) }
+        if pageIds != springBoardPages {
+            springBoardPages = pageIds
+        }
+        if validDockIds != dockAppIds {
+            dockAppIds = validDockIds
+        }
+    }
+    
+    func moveSpringBoardApp(sourceId: String, beforeTargetId targetId: String, onPage pageIndex: Int, allApps: [LCAppModel], pageCapacity: Int) {
+        guard sourceId != targetId else { return }
+        syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
+        var pages = springBoardPages
+        dockAppIds.removeAll { $0 == sourceId }
+        for i in pages.indices {
+            pages[i].removeAll { $0 == sourceId }
+        }
+        while pages.count <= pageIndex {
+            pages.append([])
+        }
+        if let toIdx = pages[pageIndex].firstIndex(of: targetId) {
+            pages[pageIndex].insert(sourceId, at: toIdx)
+        } else {
+            pages[pageIndex].append(sourceId)
+        }
+        pages.removeAll { $0.isEmpty }
+        springBoardPages = pages
+    }
+    
+    func moveSpringBoardAppToPage(sourceId: String, pageIndex: Int, allApps: [LCAppModel], pageCapacity: Int) {
+        syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
+        var pages = springBoardPages
+        dockAppIds.removeAll { $0 == sourceId }
+        for i in pages.indices {
+            pages[i].removeAll { $0 == sourceId }
+        }
+        let targetIdx = max(0, pageIndex)
+        while pages.count <= targetIdx {
+            pages.append([])
+        }
+        pages[targetIdx].append(sourceId)
+        pages.removeAll { $0.isEmpty }
+        springBoardPages = pages
+    }
+    
+    func moveDockApp(sourceId: String, beforeTargetId targetId: String) {
+        guard sourceId != targetId else { return }
+        var updated = dockAppIds
+        guard let toIdx = updated.firstIndex(of: targetId) else { return }
+        if let fromIdx = updated.firstIndex(of: sourceId) {
+            updated.remove(at: fromIdx)
+            let clamped = min(toIdx, updated.count)
+            updated.insert(sourceId, at: clamped)
+            dockAppIds = updated
+        } else if updated.count < 4 {
+            var pages = springBoardPages
+            for i in pages.indices {
+                pages[i].removeAll { $0 == sourceId }
+            }
+            pages.removeAll { $0.isEmpty }
+            springBoardPages = pages
+            updated.insert(sourceId, at: toIdx)
+            dockAppIds = updated
+        }
     }
     
     func getSortedApps(_ appList: [LCAppModel], sortType: AppSortType, customSortOrder: [String]) -> [LCAppModel] {

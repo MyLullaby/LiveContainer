@@ -12,6 +12,10 @@ struct LCAppBannerConfiguration {
     let dynamicColors: Bool
     let iconStyle: Int
     let isGridMode: Bool
+    let isEditing: Bool
+    let showLabel: Bool
+    let useLightText: Bool
+    let showDockPinAction: Bool
 }
 
 
@@ -41,8 +45,10 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         super.viewDidLoad()
 
         if configuration.isGridMode {
-            preferredContentSize = CGSize(width: 0, height: LCAppGridItemRootView.itemHeight)
+            let height = configuration.showLabel ? LCAppGridItemRootView.itemHeight : LCAppGridItemRootView.dockItemHeight
+            preferredContentSize = CGSize(width: 0, height: height)
             gridItemView.addTarget(self, action: #selector(runButtonTapped), for: .touchUpInside)
+            gridItemView.deleteButton.addTarget(self, action: #selector(deleteButtonTapped), for: .touchUpInside)
             gridItemView.addInteraction(UIContextMenuInteraction(delegate: self))
         } else {
             preferredContentSize = CGSize(width: 0, height: LCAppBannerRootView.bannerHeight)
@@ -71,14 +77,22 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         model: LCAppModel,
         dynamicColors: Bool,
         iconStyle: Int,
-        isGridMode: Bool
+        isGridMode: Bool,
+        isEditing: Bool,
+        showLabel: Bool,
+        useLightText: Bool,
+        showDockPinAction: Bool
     ) {
         loadViewIfNeeded()
         configuration = LCAppBannerConfiguration(
             model: model,
             dynamicColors: dynamicColors,
             iconStyle: iconStyle,
-            isGridMode: isGridMode
+            isGridMode: isGridMode,
+            isEditing: isEditing,
+            showLabel: showLabel,
+            useLightText: useLightText,
+            showDockPinAction: showDockPinAction
         )
         refreshView()
     }
@@ -89,6 +103,9 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
                 model: configuration.model,
                 appInfo: configuration.model.appInfo,
                 iconStyle: configuration.iconStyle,
+                isEditing: configuration.isEditing,
+                showLabel: configuration.showLabel,
+                useLightText: configuration.useLightText,
                 traitCollection: traitCollection
             )
         } else {
@@ -99,6 +116,12 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
                 iconStyle: configuration.iconStyle,
                 traitCollection: traitCollection
             )
+        }
+    }
+
+    @objc private func deleteButtonTapped() {
+        Task { [weak self] in
+            await self?.uninstall()
         }
     }
 
@@ -221,6 +244,29 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
             self?.editRemark()
         })
 
+        if configuration.showDockPinAction {
+            let inDock = LCAppSortManager.shared.isInDock(model)
+            let canPin = inDock || LCAppSortManager.shared.dockAppIds.count < 4
+            sectionChildren.append(UIAction(
+                title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
+                image: UIImage(systemName: inDock ? "pin.slash" : "pin"),
+                attributes: canPin ? [] : .disabled
+            ) { _ in
+                if inDock {
+                    LCAppSortManager.shared.unpinFromDock(model)
+                } else {
+                    LCAppSortManager.shared.pinToDock(model)
+                }
+            })
+
+            sectionChildren.append(UIAction(
+                title: "lc.springboard.editHomeScreen".loc,
+                image: UIImage(systemName: "square.grid.2x2")
+            ) { [weak self] _ in
+                self?.delegate.enterSpringBoardEditMode()
+            })
+        }
+
         sectionChildren.append(UIAction(
             title: "lc.tabView.settings".loc,
             image: UIImage(systemName: "gear")
@@ -252,7 +298,10 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        if configuration.isEditing {
+            return nil
+        }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             self?.makeContextMenu()
         }
     }

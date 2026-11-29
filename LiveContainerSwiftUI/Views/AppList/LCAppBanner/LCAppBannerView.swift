@@ -262,7 +262,10 @@ final class LCAppBannerRootView: UIView {
 }
 
 final class LCAppGridItemRootView: UIControl {
-    static let itemHeight: CGFloat = 108
+    static let itemHeight: CGFloat = 104
+    static let dockItemHeight: CGFloat = 72
+
+    let deleteButton = UIButton(type: .system)
 
     private let iconContainer = UIView()
     private let iconImageView = UIImageView()
@@ -274,13 +277,16 @@ final class LCAppGridItemRootView: UIControl {
     private let lockBadge = LCAppBannerBadgeView(symbolName: "lock.fill")
     private let bit32Badge = LCAppBannerBadgeView(text: "32")
     private let nameLabel = UILabel()
+    private var isJiggling = false
+    private var showsLabel = true
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: Self.itemHeight)
+        CGSize(width: UIView.noIntrinsicMetric, height: showsLabel ? Self.itemHeight : Self.dockItemHeight)
     }
 
     override var isHighlighted: Bool {
         didSet {
+            guard !isJiggling else { return }
             UIView.animate(withDuration: 0.14) {
                 self.iconContainer.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
                 self.alpha = self.isHighlighted ? 0.85 : 1.0
@@ -336,6 +342,17 @@ final class LCAppGridItemRootView: UIControl {
         iconContainer.addSubview(signingOverlay)
         iconContainer.addSubview(badgeStack)
 
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.setImage(UIImage(systemName: "minus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)), for: .normal)
+        deleteButton.tintColor = .black
+        deleteButton.backgroundColor = UIColor(white: 0.92, alpha: 0.9)
+        deleteButton.layer.cornerRadius = 11
+        deleteButton.layer.shadowColor = UIColor.black.cgColor
+        deleteButton.layer.shadowOpacity = 0.25
+        deleteButton.layer.shadowRadius = 2
+        deleteButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        deleteButton.isHidden = true
+
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.font = .systemFont(ofSize: 12, weight: .medium)
         nameLabel.textColor = .label
@@ -345,13 +362,14 @@ final class LCAppGridItemRootView: UIControl {
         nameLabel.isUserInteractionEnabled = false
 
         addSubview(iconContainer)
+        addSubview(deleteButton)
         addSubview(nameLabel)
 
         NSLayoutConstraint.activate([
-            iconContainer.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            iconContainer.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             iconContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconContainer.widthAnchor.constraint(equalToConstant: 62),
-            iconContainer.heightAnchor.constraint(equalToConstant: 62),
+            iconContainer.widthAnchor.constraint(equalToConstant: 60),
+            iconContainer.heightAnchor.constraint(equalToConstant: 60),
 
             iconImageView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
             iconImageView.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
@@ -369,25 +387,59 @@ final class LCAppGridItemRootView: UIControl {
             badgeStack.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 4),
             badgeStack.topAnchor.constraint(equalTo: iconContainer.topAnchor, constant: -4),
 
-            nameLabel.topAnchor.constraint(equalTo: iconContainer.bottomAnchor, constant: 6),
+            deleteButton.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor, constant: -7),
+            deleteButton.topAnchor.constraint(equalTo: iconContainer.topAnchor, constant: -7),
+            deleteButton.widthAnchor.constraint(equalToConstant: 22),
+            deleteButton.heightAnchor.constraint(equalToConstant: 22),
+
+            nameLabel.topAnchor.constraint(equalTo: iconContainer.bottomAnchor, constant: 5),
             nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             nameLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ])
     }
 
+    private func setJiggling(_ active: Bool) {
+        guard isJiggling != active else { return }
+        isJiggling = active
+        if active {
+            let anim = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            let angle: CGFloat = 0.032
+            anim.values = [-angle, angle, -angle]
+            anim.duration = 0.26 + Double.random(in: 0...0.05)
+            anim.repeatCount = .infinity
+            anim.isAdditive = true
+            iconContainer.layer.add(anim, forKey: "springboard.jiggle")
+        } else {
+            iconContainer.layer.removeAnimation(forKey: "springboard.jiggle")
+        }
+    }
+
     func update(
         model: LCAppModel,
         appInfo: LCAppInfo,
         iconStyle: Int,
+        isEditing: Bool,
+        showLabel: Bool,
+        useLightText: Bool,
         traitCollection: UITraitCollection
     ) {
         let isDark = iconStyle == 1 || (iconStyle == 2 && traitCollection.userInterfaceStyle == .dark)
         iconImageView.image = appInfo.iconIsDarkIcon(isDark) ?? UIImage()
         iconImageView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
 
+        showsLabel = showLabel
+        nameLabel.isHidden = !showLabel
         nameLabel.text = model.preferredDisplayName
-        nameLabel.textColor = .label
+        if useLightText {
+            nameLabel.textColor = .white
+            nameLabel.shadowColor = UIColor.black.withAlphaComponent(0.55)
+            nameLabel.shadowOffset = CGSize(width: 0, height: 1)
+        } else {
+            nameLabel.textColor = .label
+            nameLabel.shadowColor = nil
+            nameLabel.shadowOffset = .zero
+        }
 
         sharedBadge.isHidden = !model.uiIsShared
         sharedBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
@@ -398,8 +450,11 @@ final class LCAppGridItemRootView: UIControl {
         bit32Badge.isHidden = !model.uiIs32bit
         bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
 
+        deleteButton.isHidden = !isEditing || model.uiIsShared
+        setJiggling(isEditing)
+
         let isBusy = model.isSigningInProgress || model.isAppRunning
-        isEnabled = !model.isAppRunning
+        isEnabled = !model.isAppRunning && !isEditing
         signingOverlay.isHidden = !isBusy
         if isBusy {
             signingIndicator.startAnimating()

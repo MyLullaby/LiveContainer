@@ -14,11 +14,20 @@ protocol LCAppBannerDelegate {
     func installMdm(data: Data)
     func openNavigationView(view: AnyView)
     func promptForGeneratedIconStyle() async -> GeneratedIconStyle?
+    func enterSpringBoardEditMode()
+}
+
+extension LCAppBannerDelegate {
+    func enterSpringBoardEditMode() {}
 }
 
 struct LCAppBanner: UIViewControllerRepresentable {
     var delegate: LCAppBannerDelegate
     var isGridMode: Bool
+    var isEditing: Bool
+    var showLabel: Bool
+    var useLightText: Bool
+    var showDockPinAction: Bool
 
     @ObservedObject var model: LCAppModel
 
@@ -26,16 +35,37 @@ struct LCAppBanner: UIViewControllerRepresentable {
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) private var iconStyle = 0
     private let sharedModel = DataManager.shared.model
 
-    init(appModel: LCAppModel, delegate: LCAppBannerDelegate, isGridMode: Bool = false) {
+    init(
+        appModel: LCAppModel,
+        delegate: LCAppBannerDelegate,
+        isGridMode: Bool = false,
+        isEditing: Bool = false,
+        showLabel: Bool = true,
+        useLightText: Bool = false,
+        showDockPinAction: Bool = false
+    ) {
         _model = ObservedObject(wrappedValue: appModel)
         self.delegate = delegate
         self.isGridMode = isGridMode
+        self.isEditing = isEditing
+        self.showLabel = showLabel
+        self.useLightText = useLightText
+        self.showDockPinAction = showDockPinAction
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
         let viewController = LCAppBannerViewController(
             delegate: delegate,
-            config: LCAppBannerConfiguration(model: model, dynamicColors: dynamicColors, iconStyle: iconStyle, isGridMode: isGridMode)
+            config: LCAppBannerConfiguration(
+                model: model,
+                dynamicColors: dynamicColors,
+                iconStyle: iconStyle,
+                isGridMode: isGridMode,
+                isEditing: isEditing,
+                showLabel: showLabel,
+                useLightText: useLightText,
+                showDockPinAction: showDockPinAction
+            )
         )
         return viewController
     }
@@ -48,7 +78,11 @@ struct LCAppBanner: UIViewControllerRepresentable {
             model: model,
             dynamicColors: dynamicColors,
             iconStyle: iconStyle,
-            isGridMode: isGridMode
+            isGridMode: isGridMode,
+            isEditing: isEditing,
+            showLabel: showLabel,
+            useLightText: useLightText,
+            showDockPinAction: showDockPinAction
         )
     }
 
@@ -57,7 +91,12 @@ struct LCAppBanner: UIViewControllerRepresentable {
         guard let width = proposal.width else {
             return nil
         }
-        let height = isGridMode ? LCAppGridItemRootView.itemHeight : LCAppBannerRootView.bannerHeight
+        let height: CGFloat
+        if isGridMode {
+            height = showLabel ? LCAppGridItemRootView.itemHeight : LCAppGridItemRootView.dockItemHeight
+        } else {
+            height = LCAppBannerRootView.bannerHeight
+        }
         return CGSize(width: width, height: height)
     }
 }
