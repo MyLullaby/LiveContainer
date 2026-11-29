@@ -167,6 +167,11 @@ class LCAppModel: ObservableObject, Hashable {
         }
     }
     
+    public var preferredDisplayName: String {
+        let trimmed = uiRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? displayName : trimmed
+    }
+    
     public var shouldLaunchInMultitaskMode : Bool {
         get {
             if #available(iOS 16.0, *) {

@@ -18,6 +18,7 @@ protocol LCAppBannerDelegate {
 
 struct LCAppBanner: UIViewControllerRepresentable {
     var delegate: LCAppBannerDelegate
+    var isGridMode: Bool
 
     @ObservedObject var model: LCAppModel
 
@@ -25,13 +26,17 @@ struct LCAppBanner: UIViewControllerRepresentable {
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) private var iconStyle = 0
     private let sharedModel = DataManager.shared.model
 
-    init(appModel: LCAppModel, delegate: LCAppBannerDelegate) {
+    init(appModel: LCAppModel, delegate: LCAppBannerDelegate, isGridMode: Bool = false) {
         _model = ObservedObject(wrappedValue: appModel)
         self.delegate = delegate
+        self.isGridMode = isGridMode
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let viewController = LCAppBannerViewController(delegate: delegate, config: LCAppBannerConfiguration(model: model, dynamicColors: dynamicColors, iconStyle: iconStyle))
+        let viewController = LCAppBannerViewController(
+            delegate: delegate,
+            config: LCAppBannerConfiguration(model: model, dynamicColors: dynamicColors, iconStyle: iconStyle, isGridMode: isGridMode)
+        )
         return viewController
     }
 
@@ -42,7 +47,8 @@ struct LCAppBanner: UIViewControllerRepresentable {
         viewController.update(
             model: model,
             dynamicColors: dynamicColors,
-            iconStyle: iconStyle
+            iconStyle: iconStyle,
+            isGridMode: isGridMode
         )
     }
 
@@ -51,6 +57,7 @@ struct LCAppBanner: UIViewControllerRepresentable {
         guard let width = proposal.width else {
             return nil
         }
-        return CGSize(width: width, height: LCAppBannerRootView.bannerHeight)
+        let height = isGridMode ? LCAppGridItemRootView.itemHeight : LCAppBannerRootView.bannerHeight
+        return CGSize(width: width, height: height)
     }
 }

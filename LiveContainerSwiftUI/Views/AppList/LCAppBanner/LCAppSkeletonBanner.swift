@@ -38,3 +38,19 @@ struct LCAppSkeletonBanner: View {
     }
     
 }
+
+struct LCAppSkeletonGridItem: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(Color.gray.opacity(0.25))
+                .frame(width: 62, height: 62)
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.gray.opacity(0.25))
+                .frame(width: 54, height: 12)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: LCAppGridItemRootView.itemHeight, alignment: .top)
+        .padding(.top, 4)
+    }
+}

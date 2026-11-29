@@ -83,11 +83,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) private var iconStyle = 0
+    @AppStorage("LCAppListGridMode", store: LCUtils.appGroupUserDefault) private var isGridMode = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
     @State private var isViewAppeared = false
     
     @ObservedObject var searchContext: SearchContext = SearchContext()
+    
+    private var gridColumns: [GridItem] {
+        let isRegular = horizontalSizeClass == .regular
+        return [GridItem(.adaptive(minimum: isRegular ? 92 : 74, maximum: isRegular ? 120 : 104), spacing: isRegular ? 16 : 12, alignment: .top)]
+    }
+    
+    private var gridRowSpacing: CGFloat {
+        horizontalSizeClass == .regular ? 20 : 14
+    }
+    
     var sortedApps: [LCAppModel] {
         return sharedAppSortManager.sortedApps
     }
@@ -102,6 +114,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return apps
         } else {
             return apps.filter { app in
+                app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
@@ -114,6 +127,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return apps
         } else {
             return apps.filter { app in
+                app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
@@ -135,11 +149,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 })
                 .hidden()
                 
-                LazyVStack {
-                    ForEach(filteredApps, id: \.self) { app in
-                        LCAppBanner(appModel: app, delegate: self)
+                Group {
+                    if isGridMode {
+                        LazyVGrid(columns: gridColumns, spacing: gridRowSpacing) {
+                            ForEach(filteredApps, id: \.self) { app in
+                                LCAppBanner(appModel: app, delegate: self, isGridMode: true)
+                            }
+                            .transition(.scale)
+                        }
+                    } else {
+                        LazyVStack {
+                            ForEach(filteredApps, id: \.self) { app in
+                                LCAppBanner(appModel: app, delegate: self, isGridMode: false)
+                            }
+                            .transition(.scale)
+                        }
                     }
-                    .transition(.scale)
                 }
                 .padding()
                 .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
@@ -147,18 +172,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 VStack {
                     if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
                         if sharedModel.isHiddenAppUnlocked {
-                            LazyVStack {
+                            VStack(spacing: 12) {
                                 HStack {
                                     Text("lc.appList.hiddenApps".loc)
                                         .font(.system(.title2).bold())
                                     Spacer()
                                 }
                                 
-                                ForEach(filteredHiddenApps, id: \.self) { app in
-                                    LCAppBanner(appModel: app, delegate: self)
+                                if isGridMode {
+                                    LazyVGrid(columns: gridColumns, spacing: gridRowSpacing) {
+                                        ForEach(filteredHiddenApps, id: \.self) { app in
+                                            LCAppBanner(appModel: app, delegate: self, isGridMode: true)
+                                        }
+                                        .transition(.scale)
+                                    }
+                                } else {
+                                    LazyVStack {
+                                        ForEach(filteredHiddenApps, id: \.self) { app in
+                                            LCAppBanner(appModel: app, delegate: self, isGridMode: false)
+                                        }
+                                        .transition(.scale)
+                                    }
                                 }
-                                .transition(.scale)
-                                
                             }
                             .padding()
                             .transition(.opacity)
@@ -170,17 +205,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             }
                         }
                     } else if sharedModel.hiddenApps.count > 0 {
-                        LazyVStack {
+                        VStack(spacing: 12) {
                             HStack {
                                 Text("lc.appList.hiddenApps".loc)
                                     .font(.system(.title2).bold())
                                 Spacer()
                             }
-                            ForEach(filteredHiddenApps, id: \.self) { app in
-                                if sharedModel.isHiddenAppUnlocked {
-                                    LCAppBanner(appModel: app, delegate: self)
+                            Group {
+                                if isGridMode {
+                                    LazyVGrid(columns: gridColumns, spacing: gridRowSpacing) {
+                                        ForEach(filteredHiddenApps, id: \.self) { app in
+                                            if sharedModel.isHiddenAppUnlocked {
+                                                LCAppBanner(appModel: app, delegate: self, isGridMode: true)
+                                            } else {
+                                                LCAppSkeletonGridItem()
+                                            }
+                                        }
+                                    }
                                 } else {
-                                    LCAppSkeletonBanner()
+                                    LazyVStack {
+                                        ForEach(filteredHiddenApps, id: \.self) { app in
+                                            if sharedModel.isHiddenAppUnlocked {
+                                                LCAppBanner(appModel: app, delegate: self, isGridMode: false)
+                                            } else {
+                                                LCAppSkeletonBanner()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
@@ -274,6 +325,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isGridMode.toggle()
+                            }
+                        } label: {
+                            Label(
+                                isGridMode ? "lc.appList.layout.list".loc : "lc.appList.layout.grid".loc,
+                                systemImage: isGridMode ? "list.bullet" : "square.grid.2x2"
+                            )
+                        }
+                        Divider()
                         Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
                             ForEach(AppSortType.allCases, id: \.self) { sortType in
                                 Label(sortType.displayName, systemImage: sortType.systemImage)

@@ -54,6 +54,7 @@ struct LCSettingsView: View {
     @AppStorage("LCRequireAuthenticationToShowHiddenApps", store: LCUtils.appGroupUserDefault) var requireAuthenticationToShowHiddenApps = true
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
     @AppStorage("LCIconStyle", store: LCUtils.appGroupUserDefault) var iconStyle = 0
+    @AppStorage("LCShowTweaksTab", store: LCUtils.appGroupUserDefault) var showTweaksTab = false
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
@@ -212,6 +213,11 @@ struct LCSettingsView: View {
                         Text("lc.settings.iconStyle.automatic".loc).tag(2)
                     } label: {
                         Text("lc.settings.iconStyle".loc)
+                    }
+                    if sharedModel.multiLCStatus != 2 {
+                        Toggle(isOn: $showTweaksTab) {
+                            Text("lc.settings.showTweaksTab".loc)
+                        }
                     }
                     
                 } header: {

@@ -18,6 +18,7 @@ struct LCTabView: View {
     @State var shouldToggleMainWindowOpen = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
+    @AppStorage("LCShowTweaksTab", store: LCUtils.appGroupUserDefault) private var showTweaksTab = false
 
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
@@ -35,7 +36,7 @@ struct LCTabView: View {
                     Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                 }
                 .tag(LCTabIdentifier.apps)
-            if DataManager.shared.model.multiLCStatus != 2 {
+            if DataManager.shared.model.multiLCStatus != 2 && showTweaksTab {
                 LCTweaksView()
                     .tabItem{
                         Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
@@ -48,6 +49,11 @@ struct LCTabView: View {
                     Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
                 }
                 .tag(LCTabIdentifier.settings)
+        }
+        .onChange(of: showTweaksTab) { newValue in
+            if !newValue && sharedModel.selectedTab == .tweaks {
+                sharedModel.selectedTab = .apps
+            }
         }
         .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)

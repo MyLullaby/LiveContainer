@@ -138,13 +138,12 @@ final class LCAppBannerRootView: UIView {
         let textColor = Self.readableTextColor(for: accentColor, traitCollection: traitCollection)
 
         iconImageView.image = icon
-        nameLabel.text = model.displayName
+        nameLabel.text = model.preferredDisplayName
         nameLabel.textColor = .label
         versionLabel.text = "\(model.version) - \(model.bundleIdentifier)"
         versionLabel.textColor = textColor
-        remarkLabel.text = model.uiRemark
-        remarkLabel.textColor = textColor.withAlphaComponent(0.8)
-        remarkLabel.isHidden = model.uiRemark.isEmpty
+        remarkLabel.text = nil
+        remarkLabel.isHidden = true
         containerLabel.text = model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc
         containerLabel.textColor = textColor
 
@@ -167,9 +166,9 @@ final class LCAppBannerRootView: UIView {
             isEnabled: !model.isAppRunning
         )
 
-        var accessibilityParts = [model.displayName, "\(model.version) - \(model.bundleIdentifier)"]
-        if !model.uiRemark.isEmpty {
-            accessibilityParts.append(model.uiRemark)
+        var accessibilityParts = [model.preferredDisplayName, "\(model.version) - \(model.bundleIdentifier)"]
+        if !model.uiRemark.isEmpty && model.preferredDisplayName != model.displayName {
+            accessibilityParts.append(model.displayName)
         }
         accessibilityParts.append(model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc)
         detailStack.accessibilityLabel = accessibilityParts.joined(separator: ", ")
@@ -259,6 +258,157 @@ final class LCAppBannerRootView: UIView {
             blue: min(max(blue + offset, 0), 1),
             alpha: 1
         )
+    }
+}
+
+final class LCAppGridItemRootView: UIControl {
+    static let itemHeight: CGFloat = 108
+
+    private let iconContainer = UIView()
+    private let iconImageView = UIImageView()
+    private let signingOverlay = UIView()
+    private let signingIndicator = UIActivityIndicatorView(style: .medium)
+    private let badgeStack = UIStackView()
+    private let sharedBadge = LCAppBannerBadgeView(symbolName: "arrowshape.turn.up.left.fill")
+    private let jitBadge = LCAppBannerBadgeView(symbolName: "bolt.fill")
+    private let lockBadge = LCAppBannerBadgeView(symbolName: "lock.fill")
+    private let bit32Badge = LCAppBannerBadgeView(text: "32")
+    private let nameLabel = UILabel()
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: Self.itemHeight)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14) {
+                self.iconContainer.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+                self.alpha = self.isHighlighted ? 0.85 : 1.0
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupView()
+    }
+
+    private func setupView() {
+        isOpaque = false
+        backgroundColor = .clear
+
+        iconContainer.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.isUserInteractionEnabled = false
+
+        iconImageView.translatesAutoresizingMaskIntoConstraints = false
+        iconImageView.contentMode = .scaleAspectFit
+        iconImageView.layer.cornerRadius = 15
+        iconImageView.layer.cornerCurve = .continuous
+        iconImageView.layer.borderWidth = 0.5
+        iconImageView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        iconImageView.clipsToBounds = true
+
+        signingOverlay.translatesAutoresizingMaskIntoConstraints = false
+        signingOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        signingOverlay.layer.cornerRadius = 15
+        signingOverlay.layer.cornerCurve = .continuous
+        signingOverlay.isHidden = true
+
+        signingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        signingIndicator.color = .white
+        signingOverlay.addSubview(signingIndicator)
+
+        badgeStack.translatesAutoresizingMaskIntoConstraints = false
+        badgeStack.axis = .horizontal
+        badgeStack.spacing = 2
+        badgeStack.alignment = .center
+        badgeStack.addArrangedSubview(sharedBadge)
+        badgeStack.addArrangedSubview(jitBadge)
+        badgeStack.addArrangedSubview(bit32Badge)
+        badgeStack.addArrangedSubview(lockBadge)
+
+        iconContainer.addSubview(iconImageView)
+        iconContainer.addSubview(signingOverlay)
+        iconContainer.addSubview(badgeStack)
+
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        nameLabel.textColor = .label
+        nameLabel.textAlignment = .center
+        nameLabel.numberOfLines = 2
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.isUserInteractionEnabled = false
+
+        addSubview(iconContainer)
+        addSubview(nameLabel)
+
+        NSLayoutConstraint.activate([
+            iconContainer.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            iconContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconContainer.widthAnchor.constraint(equalToConstant: 62),
+            iconContainer.heightAnchor.constraint(equalToConstant: 62),
+
+            iconImageView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
+            iconImageView.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
+            iconImageView.topAnchor.constraint(equalTo: iconContainer.topAnchor),
+            iconImageView.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor),
+
+            signingOverlay.leadingAnchor.constraint(equalTo: iconImageView.leadingAnchor),
+            signingOverlay.trailingAnchor.constraint(equalTo: iconImageView.trailingAnchor),
+            signingOverlay.topAnchor.constraint(equalTo: iconImageView.topAnchor),
+            signingOverlay.bottomAnchor.constraint(equalTo: iconImageView.bottomAnchor),
+
+            signingIndicator.centerXAnchor.constraint(equalTo: signingOverlay.centerXAnchor),
+            signingIndicator.centerYAnchor.constraint(equalTo: signingOverlay.centerYAnchor),
+
+            badgeStack.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 4),
+            badgeStack.topAnchor.constraint(equalTo: iconContainer.topAnchor, constant: -4),
+
+            nameLabel.topAnchor.constraint(equalTo: iconContainer.bottomAnchor, constant: 6),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            nameLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+        ])
+    }
+
+    func update(
+        model: LCAppModel,
+        appInfo: LCAppInfo,
+        iconStyle: Int,
+        traitCollection: UITraitCollection
+    ) {
+        let isDark = iconStyle == 1 || (iconStyle == 2 && traitCollection.userInterfaceStyle == .dark)
+        iconImageView.image = appInfo.iconIsDarkIcon(isDark) ?? UIImage()
+        iconImageView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+
+        nameLabel.text = model.preferredDisplayName
+        nameLabel.textColor = .label
+
+        sharedBadge.isHidden = !model.uiIsShared
+        sharedBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
+        jitBadge.isHidden = !model.uiIsJITNeeded || model.uiIs32bit
+        jitBadge.backgroundColor = UIColor(named: "JITBadgeColor") ?? .systemPurple
+        lockBadge.isHidden = !model.uiIsLocked || model.uiIsHidden
+        lockBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
+        bit32Badge.isHidden = !model.uiIs32bit
+        bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
+
+        let isBusy = model.isSigningInProgress || model.isAppRunning
+        isEnabled = !model.isAppRunning
+        signingOverlay.isHidden = !isBusy
+        if isBusy {
+            signingIndicator.startAnimating()
+        } else {
+            signingIndicator.stopAnimating()
+        }
+
+        isAccessibilityElement = true
+        accessibilityLabel = model.preferredDisplayName
     }
 }
 

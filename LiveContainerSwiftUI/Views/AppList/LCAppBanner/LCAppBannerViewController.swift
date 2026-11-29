@@ -11,6 +11,7 @@ struct LCAppBannerConfiguration {
     let model: LCAppModel
     let dynamicColors: Bool
     let iconStyle: Int
+    let isGridMode: Bool
 }
 
 
@@ -18,6 +19,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         
     private let delegate: LCAppBannerDelegate
     private let bannerView = LCAppBannerRootView()
+    private let gridItemView = LCAppGridItemRootView()
     private var configuration: LCAppBannerConfiguration
     private var exportTemporaryDirectory: URL?
     
@@ -32,20 +34,26 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
     }
 
     override func loadView() {
-        view = bannerView
+        view = configuration.isGridMode ? gridItemView : bannerView
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        preferredContentSize = CGSize(width: 0, height: LCAppBannerRootView.bannerHeight)
-        bannerView.runControl.addTarget(self, action: #selector(runButtonTapped), for: .touchUpInside)
-        bannerView.addInteraction(UIContextMenuInteraction(delegate: self))
+        if configuration.isGridMode {
+            preferredContentSize = CGSize(width: 0, height: LCAppGridItemRootView.itemHeight)
+            gridItemView.addTarget(self, action: #selector(runButtonTapped), for: .touchUpInside)
+            gridItemView.addInteraction(UIContextMenuInteraction(delegate: self))
+        } else {
+            preferredContentSize = CGSize(width: 0, height: LCAppBannerRootView.bannerHeight)
+            bannerView.runControl.addTarget(self, action: #selector(runButtonTapped), for: .touchUpInside)
+            bannerView.addInteraction(UIContextMenuInteraction(delegate: self))
 
-        let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(bannerDoubleTapped))
-        doubleTapGesture.numberOfTapsRequired = 2
-        doubleTapGesture.cancelsTouchesInView = false
-        bannerView.addGestureRecognizer(doubleTapGesture)
+            let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(bannerDoubleTapped))
+            doubleTapGesture.numberOfTapsRequired = 2
+            doubleTapGesture.cancelsTouchesInView = false
+            bannerView.addGestureRecognizer(doubleTapGesture)
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -62,25 +70,36 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
     func update(
         model: LCAppModel,
         dynamicColors: Bool,
-        iconStyle: Int
+        iconStyle: Int,
+        isGridMode: Bool
     ) {
         loadViewIfNeeded()
         configuration = LCAppBannerConfiguration(
             model: model,
             dynamicColors: dynamicColors,
-            iconStyle: iconStyle
+            iconStyle: iconStyle,
+            isGridMode: isGridMode
         )
         refreshView()
     }
 
     private func refreshView() {
-        bannerView.update(
-            model: configuration.model,
-            appInfo: configuration.model.appInfo,
-            dynamicColors: configuration.dynamicColors,
-            iconStyle: configuration.iconStyle,
-            traitCollection: traitCollection
-        )
+        if configuration.isGridMode {
+            gridItemView.update(
+                model: configuration.model,
+                appInfo: configuration.model.appInfo,
+                iconStyle: configuration.iconStyle,
+                traitCollection: traitCollection
+            )
+        } else {
+            bannerView.update(
+                model: configuration.model,
+                appInfo: configuration.model.appInfo,
+                dynamicColors: configuration.dynamicColors,
+                iconStyle: configuration.iconStyle,
+                traitCollection: traitCollection
+            )
+        }
     }
 
     @objc private func bannerDoubleTapped(_ gestureRecognizer: UITapGestureRecognizer) {
@@ -196,6 +215,13 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         sectionChildren.append(addToHomeScreenMenu)
 
         sectionChildren.append(UIAction(
+            title: "lc.appBanner.editRemark".loc,
+            image: UIImage(systemName: "pencil")
+        ) { [weak self] _ in
+            self?.editRemark()
+        })
+
+        sectionChildren.append(UIAction(
             title: "lc.tabView.settings".loc,
             image: UIImage(systemName: "gear")
         ) { [weak self] _ in
@@ -233,6 +259,27 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
 
     private func openSettings() {
         delegate.openNavigationView(view: AnyView(LCAppSettingsView(model: configuration.model)))
+    }
+
+    private func editRemark() {
+        let model = configuration.model
+        let alert = UIAlertController(
+            title: "lc.appBanner.editRemark".loc,
+            message: "lc.appBanner.editRemarkDesc".loc,
+            preferredStyle: .alert
+        )
+        alert.addTextField { textField in
+            textField.text = model.uiRemark
+            textField.placeholder = model.displayName
+            textField.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "lc.common.cancel".loc, style: .cancel))
+        alert.addAction(UIAlertAction(title: "lc.common.save".loc, style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            model.uiRemark = text
+            self?.refreshView()
+        })
+        present(alert, animated: true)
     }
 
     private func openDataFolder() {
