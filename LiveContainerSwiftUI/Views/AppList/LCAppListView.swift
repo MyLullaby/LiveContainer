@@ -96,6 +96,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardCellFrames: [String: CGRect] = [:]
     @State private var lastEdgeFlipTime: Date = .distantPast
     @State private var lastSwapTime: Date = .distantPast
+    @State private var launchingAppId: String? = nil
+    @State private var pressedAppId: String? = nil
     @State private var nativeMenuRequest: LCSpringBoardMenuRequest? = nil
     @State private var springBoardRemarkApp: LCAppModel? = nil
     @State private var springBoardRemarkText: String = ""
@@ -562,7 +564,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         iconStyle: iconStyle,
                         colorScheme: colorScheme,
                         showLabel: false,
-                        useLightText: wallpaperStore.useLightText
+                        useLightText: wallpaperStore.useLightText,
+                        isPressed: false,
+                        isLaunching: false
                     )
                     .scaleEffect(1.14)
                     .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
@@ -756,11 +760,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             iconStyle: iconStyle,
             colorScheme: colorScheme,
             showLabel: showLabel,
-            useLightText: wallpaperStore.useLightText
+            useLightText: wallpaperStore.useLightText,
+            isPressed: pressedAppId == uid,
+            isLaunching: launchingAppId == uid
         )
         .opacity(isDraggingThis ? 0.0 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             let anchor = springBoardCellFrames[uid] ?? CGRect(x: 100, y: 200, width: iconSize, height: iconSize)
             nativeMenuRequest = LCSpringBoardMenuRequest(
                 anchorRect: anchor,
@@ -768,7 +775,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             )
         }
         .onTapGesture(count: 1) {
-            Task { await launchSpringBoardApp(app) }
+            guard launchingAppId != uid else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.easeOut(duration: 0.09)) {
+                pressedAppId = uid
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                    if pressedAppId == uid {
+                        pressedAppId = nil
+                    }
+                }
+            }
+            Task { await launchSpringBoardApp(app, uid: uid) }
         }
         .frame(height: showLabel ? cellHeight : (iconSize + 12))
         .background(
@@ -921,7 +940,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return UIMenu(title: "", children: groups)
     }
     
-    private func launchSpringBoardApp(_ app: LCAppModel, multitask: Bool? = nil) async {
+    private func launchSpringBoardApp(_ app: LCAppModel, uid: String? = nil, multitask: Bool? = nil) async {
+        let appUid = uid ?? sharedAppSortManager.getUniqueIdentifier(for: app)
+        await MainActor.run {
+            launchingAppId = appUid
+        }
+        defer {
+            Task { @MainActor in
+                if launchingAppId == appUid {
+                    launchingAppId = nil
+                }
+            }
+        }
+        
         if #available(iOS 16.0, *),
            multitask == nil,
            let currentDataFolder = app.uiSelectedContainer?.folderName,
@@ -2124,11 +2155,15 @@ private struct LCSpringBoardIconContent: View {
     let colorScheme: ColorScheme
     let showLabel: Bool
     let useLightText: Bool
+    let isPressed: Bool
+    let isLaunching: Bool
     
     var body: some View {
         let isDark = iconStyle == 1 || (iconStyle == 2 && colorScheme == .dark)
         let uiImage = app.appInfo.iconIsDarkIcon(isDark) ?? UIImage()
-        let isBusy = app.isSigningInProgress || app.isAppRunning
+        let cornerRadius = iconSize * 0.225
+        let isSigning = app.isSigningInProgress
+        let showLoading = isSigning || isLaunching || app.isAppRunning
         
         VStack(spacing: 6) {
             ZStack {
@@ -2136,18 +2171,40 @@ private struct LCSpringBoardIconContent: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: iconSize, height: iconSize)
-                    .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
                 
-                if isBusy {
-                    RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
+                if isPressed && !showLoading {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.black.opacity(0.28))
                         .frame(width: iconSize, height: iconSize)
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
+                }
+                
+                if showLoading {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.black.opacity(0.48))
+                        .frame(width: iconSize, height: iconSize)
+                    
+                    if isSigning {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.28), lineWidth: 3)
+                                .frame(width: iconSize * 0.48, height: iconSize * 0.48)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(max(0.06, min(1.0, app.signProgress))))
+                                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                .frame(width: iconSize * 0.48, height: iconSize * 0.48)
+                                .rotationEffect(.degrees(-90))
+                                .animation(.linear(duration: 0.15), value: app.signProgress)
+                        }
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(.white)
+                    }
                 }
             }
+            .scaleEffect(isPressed ? 0.90 : 1.0)
             
             if showLabel {
                 Text(app.preferredDisplayName)
