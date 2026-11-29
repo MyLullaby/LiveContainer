@@ -625,13 +625,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .zIndex(999)
                 }
                 
-                // Host-level gesture bridge: never destroyed when cells reorder or move across pages/dock
+                // Host-level gesture bridge: attaches to owning UIViewController.view so it never loses touches
                 LCSpringBoardHostGestureBridge(
                     isEditing: isSpringBoardEditing,
-                    topExclusionHeight: isSpringBoardEditing ? 60 : 0,
+                    topExclusionHeight: isSpringBoardEditing ? 64 : 0,
                     hitTestAppId: { pt in
-                        for (uid, rect) in springBoardCellFrames {
-                            if rect.insetBy(dx: -6, dy: -6).contains(pt) {
+                        let visiblePageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
+                        let visibleIds = Set((visiblePageApps + layout.dock).compactMap { sharedAppSortManager.getUniqueIdentifier(for: $0) })
+                        for (uid, rect) in springBoardCellFrames where visibleIds.contains(uid) {
+                            if rect.width > 0, rect.height > 0,
+                               rect.maxX > 0, rect.minX < geo.size.width,
+                               rect.insetBy(dx: -8, dy: -8).contains(pt) {
                                 return uid
                             }
                         }
@@ -2250,8 +2254,8 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         context.coordinator.bridgeView = view
-        view.onAttach = { [weak coordinator = context.coordinator] host in
-            coordinator?.attach(to: host)
+        view.onAttach = { [weak coordinator = context.coordinator] hostVC in
+            coordinator?.attach(to: hostVC)
         }
         return view
     }
@@ -2260,8 +2264,8 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.bridgeView = uiView
         context.coordinator.updateDuration(isEditing: isEditing)
-        if let host = uiView.superview {
-            context.coordinator.attach(to: host)
+        if let vc = uiView.owningViewController() {
+            context.coordinator.attach(to: vc)
         }
     }
     
@@ -2270,11 +2274,23 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     }
     
     final class BridgeView: UIView {
-        var onAttach: ((UIView) -> Void)?
-        override func didMoveToSuperview() {
-            super.didMoveToSuperview()
-            if let host = superview {
-                onAttach?(host)
+        var onAttach: ((UIViewController) -> Void)?
+        
+        func owningViewController() -> UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder?.next {
+                if let vc = next as? UIViewController {
+                    return vc
+                }
+                responder = next
+            }
+            return nil
+        }
+        
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil, let vc = owningViewController() {
+                onAttach?(vc)
             }
         }
     }
@@ -2282,6 +2298,7 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: LCSpringBoardHostGestureBridge
         weak var bridgeView: UIView?
+        private weak var attachedVC: UIViewController?
         private weak var attachedHost: UIView?
         private var longPress: UILongPressGestureRecognizer?
         private var startPoint: CGPoint = .zero
@@ -2293,15 +2310,17 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             self.parent = parent
         }
         
-        func attach(to host: UIView) {
+        func attach(to vc: UIViewController) {
+            let host = vc.view!
             guard attachedHost !== host else { return }
             detach()
             let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-            lp.minimumPressDuration = parent.isEditing ? 0.08 : 0.30
+            lp.minimumPressDuration = parent.isEditing ? 0.12 : 0.32
             lp.allowableMovement = 1000
             lp.cancelsTouchesInView = false
             lp.delegate = self
             host.addGestureRecognizer(lp)
+            attachedVC = vc
             attachedHost = host
             longPress = lp
         }
@@ -2313,15 +2332,21 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             }
             longPress = nil
             attachedHost = nil
+            attachedVC = nil
         }
         
         func updateDuration(isEditing: Bool) {
-            longPress?.minimumPressDuration = isEditing ? 0.08 : 0.30
+            longPress?.minimumPressDuration = isEditing ? 0.12 : 0.32
         }
         
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let refView = bridgeView ?? attachedHost else { return false }
+            guard let refView = bridgeView,
+                  refView.window != nil,
+                  attachedVC?.presentedViewController == nil else {
+                return false
+            }
             let pt = gestureRecognizer.location(in: refView)
+            guard refView.bounds.contains(pt) else { return false }
             if parent.topExclusionHeight > 0 && pt.y < parent.topExclusionHeight {
                 return false
             }
@@ -2352,7 +2377,7 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         }
         
         @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard let host = attachedHost, let refView = bridgeView ?? attachedHost else { return }
+            guard let host = attachedHost, let refView = bridgeView else { return }
             let pt = gesture.location(in: refView)
             switch gesture.state {
             case .began:
