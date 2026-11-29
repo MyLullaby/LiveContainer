@@ -91,6 +91,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @ObservedObject private var wallpaperStore = LCWallpaperStore.shared
     @State private var springBoardPage = 0
     @State private var draggingAppId: String? = nil
+    @State private var isHoveringDock = false
     @State private var springBoardCellFrames: [String: CGRect] = [:]
     @State private var lastEdgeFlipTime: Date = .distantPast
     @State private var lastSwapTime: Date = .distantPast
@@ -100,7 +101,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardRemarkText: String = ""
     @State private var springBoardUninstallApp: LCAppModel? = nil
     @State private var springBoardWallpaperSheet = false
-    @State private var springBoardNavSheet = false
+    @State private var springBoardNavItem: LCSpringBoardNavItem? = nil
     
     @State private var isViewAppeared = false
     
@@ -328,22 +329,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             .navigationViewStyle(StackNavigationViewStyle())
         }
-        .sheet(isPresented: $springBoardNavSheet, onDismiss: {
-            navigateTo = nil
-        }) {
+        .sheet(item: $springBoardNavItem) { item in
             NavigationView {
-                Group {
-                    if let navigateTo {
-                        navigateTo
-                    }
-                }
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("lc.common.done".loc) {
-                            springBoardNavSheet = false
+                item.view
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("lc.common.done".loc) {
+                                springBoardNavItem = nil
+                            }
                         }
                     }
-                }
             }
             .navigationViewStyle(StackNavigationViewStyle())
         }
@@ -416,7 +411,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let centeredMenuTopY = max(containerGlobalFrame.minY + 80, containerGlobalFrame.midY - 160)
             let centerMenuGlobalAnchor = CGRect(x: containerGlobalFrame.midX - 2, y: centeredMenuTopY, width: 4, height: 4)
             
-            ZStack {
+            ZStack(alignment: .top) {
                 LCWallpaperBackgroundView()
                 
                 // Blank-area triple tap toggles hidden apps (long press is handled by host bridge)
@@ -431,16 +426,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 
                 VStack(spacing: 0) {
-                    if installprogressVisible {
-                        HStack(spacing: 8) {
-                            ProgressView(value: Double(installProgressPercentage))
-                                .tint(wallpaperStore.useLightText ? .white : .accentColor)
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 8)
-                    } else {
-                        Spacer().frame(height: topInset)
-                    }
+                    Spacer().frame(height: topInset)
                     
                     TabView(selection: $springBoardPage) {
                         ForEach(0..<totalPages, id: \.self) { pageIndex in
@@ -498,7 +484,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         Spacer().frame(height: 10)
                     }
                     
-                    // Transparent borderless Dock (up to 4 pinned apps, NO frosted box)
+                    // Transparent borderless Dock (up to 4 pinned apps, NO frosted box at rest)
                     if !layout.dock.isEmpty || isDragging {
                         springBoardDock(
                             dockApps: layout.dock,
@@ -511,6 +497,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     } else {
                         Spacer().frame(height: 16)
                     }
+                }
+                
+                // Sleek frosted glass install banner (replaces bare white progress line)
+                if installprogressVisible {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .scaleEffect(0.85)
+                        Text("lc.appList.installation".loc)
+                            .font(.subheadline.weight(.medium))
+                        ProgressView(value: Double(min(1, max(0, installProgressPercentage))))
+                            .frame(width: 90)
+                        Text("\(Int(min(100, max(0, installProgressPercentage * 100))))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .zIndex(50)
                 }
                 
                 // Host-level UIDropInteraction (for native UIDragInteraction handoff from app icons)
@@ -561,12 +571,42 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 colSpacing: colSpacing,
                                 cols: cols,
                                 rowStep: rowStep,
+                                iconSize: iconSize,
+                                isRegular: isRegular,
                                 dockReserved: dockReserved,
                                 allApps: allApps,
                                 pageCapacity: pageCapacity,
-                                totalPages: max(1, layout.pages.count) + 1
+                                totalPages: max(1, layout.pages.count) + 1,
+                                isFinalDrop: false
                             )
                         }
+                    },
+                    onDropPerformed: { uid, globalPt in
+                        if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                            let localPt = CGPoint(
+                                x: globalPt.x - containerGlobalFrame.minX,
+                                y: globalPt.y - containerGlobalFrame.minY
+                            )
+                            handleSpringBoardDragChanged(
+                                app: app,
+                                uid: uid,
+                                localPt: localPt,
+                                containerSize: geo.size,
+                                topInset: topInset,
+                                hPadding: hPadding,
+                                colSpacing: colSpacing,
+                                cols: cols,
+                                rowStep: rowStep,
+                                iconSize: iconSize,
+                                isRegular: isRegular,
+                                dockReserved: dockReserved,
+                                allApps: allApps,
+                                pageCapacity: pageCapacity,
+                                totalPages: max(1, layout.pages.count) + 1,
+                                isFinalDrop: true
+                            )
+                        }
+                        handleSpringBoardDragEnded()
                     },
                     onDragEnded: {
                         handleSpringBoardDragEnded()
@@ -574,6 +614,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 )
                 .allowsHitTesting(false)
             }
+            .animation(.easeInOut(duration: 0.2), value: installprogressVisible)
             .onPreferenceChange(LCSpringBoardFrameKey.self) { frames in
                 springBoardCellFrames = frames
             }
@@ -600,19 +641,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         colSpacing: CGFloat,
         cols: Int,
         rowStep: CGFloat,
+        iconSize: CGFloat,
+        isRegular: Bool,
         dockReserved: CGFloat,
         allApps: [LCAppModel],
         pageCapacity: Int,
-        totalPages: Int
+        totalPages: Int,
+        isFinalDrop: Bool
     ) {
         if draggingAppId != uid {
             draggingAppId = uid
         }
         
         let now = Date()
-        let dockHitTop = containerSize.height - dockReserved
-        if localPt.y >= dockHitTop {
-            guard now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
+        let dockEnterY = containerSize.height - dockReserved - 36
+        let dockExitY = dockEnterY - 36
+        let currentlyInDock = sharedAppSortManager.dockAppIds.contains(uid)
+        
+        if localPt.y >= dockEnterY {
+            if !isHoveringDock {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isHoveringDock = true
+                }
+            }
+            sharedAppSortManager.syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
             let dockCount = sharedAppSortManager.dockAppIds.count
             if !sharedAppSortManager.dockAppIds.contains(uid) {
                 if dockCount < 4 {
@@ -621,9 +673,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         sharedAppSortManager.pinToDock(uniqueId: uid)
                     }
                 }
-            } else if dockCount > 1 {
-                let slotWidth = containerSize.width / CGFloat(max(1, dockCount))
-                let targetIdx = min(max(0, Int(localPt.x / slotWidth)), dockCount - 1)
+            } else if dockCount > 1 && (isFinalDrop || now.timeIntervalSince(lastSwapTime) > 0.12) {
+                let itemWidth = iconSize + (isRegular ? 18 : 12)
+                let spacing: CGFloat = isRegular ? 28 : 16
+                let totalWidth = CGFloat(dockCount) * itemWidth + CGFloat(max(0, dockCount - 1)) * spacing
+                let startX = (containerSize.width - totalWidth) / 2
+                let step = itemWidth + spacing
+                let targetIdx = min(max(0, Int((localPt.x - startX + spacing * 0.5) / step)), dockCount - 1)
                 let targetId = sharedAppSortManager.dockAppIds[targetIdx]
                 if targetId != uid {
                     lastSwapTime = now
@@ -635,15 +691,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         
+        if isHoveringDock {
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHoveringDock = false
+            }
+        }
+        
+        // Hysteresis: if already pinned to Dock, don't yank back to desktop unless dragged clearly above Dock zone
+        if currentlyInDock && localPt.y >= dockExitY {
+            return
+        }
+        
         // Edge auto-flip when dragging near left/right edge
-        if localPt.x < 34, springBoardPage > 0, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
+        if !isFinalDrop && localPt.x < 34, springBoardPage > 0, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
             lastEdgeFlipTime = now
             withAnimation(.easeInOut(duration: 0.25)) {
                 springBoardPage -= 1
             }
             return
         }
-        if localPt.x > containerSize.width - 34, springBoardPage < totalPages - 1, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
+        if !isFinalDrop && localPt.x > containerSize.width - 34, springBoardPage < totalPages - 1, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
             lastEdgeFlipTime = now
             withAnimation(.easeInOut(duration: 0.25)) {
                 springBoardPage += 1
@@ -651,7 +718,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         
-        guard now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
+        guard isFinalDrop || now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
         
         let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
         let currentPageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
@@ -694,6 +761,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func handleSpringBoardDragEnded() {
         withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
             draggingAppId = nil
+            isHoveringDock = false
         }
     }
     
@@ -938,6 +1006,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    @ViewBuilder
     private func springBoardDock(
         dockApps: [LCAppModel],
         iconSize: CGFloat,
@@ -946,33 +1015,61 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         isRegular: Bool,
         isDragging: Bool
     ) -> some View {
+        let draggingIsInDock = draggingAppId != nil && dockApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == draggingAppId }
+        let borderColor = (wallpaperStore.useLightText ? Color.white : Color.primary)
         HStack(spacing: isRegular ? 28 : 16) {
             ForEach(dockApps, id: \.self) { app in
                 let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
-                springBoardAppCell(
-                    app: app,
-                    uid: uid,
-                    iconSize: iconSize,
-                    labelFontSize: labelFontSize,
-                    cellHeight: cellHeight,
-                    showLabel: false
-                )
+                ZStack {
+                    if draggingAppId == uid {
+                        RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                            .strokeBorder(
+                                borderColor.opacity(isHoveringDock ? 0.7 : 0.4),
+                                style: StrokeStyle(lineWidth: 2, dash: [5, 4])
+                            )
+                            .frame(width: iconSize, height: iconSize)
+                    }
+                    springBoardAppCell(
+                        app: app,
+                        uid: uid,
+                        iconSize: iconSize,
+                        labelFontSize: labelFontSize,
+                        cellHeight: cellHeight,
+                        showLabel: false
+                    )
+                }
                 .frame(width: iconSize + (isRegular ? 18 : 12))
             }
-            if isDragging && dockApps.count < 4 {
+            if isDragging && !draggingIsInDock && dockApps.count < 4 {
                 RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
-                    .strokeBorder(
-                        (wallpaperStore.useLightText ? Color.white : Color.primary).opacity(0.35),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                    .fill(borderColor.opacity(isHoveringDock ? 0.14 : 0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                            .strokeBorder(
+                                borderColor.opacity(isHoveringDock ? 0.75 : 0.38),
+                                style: StrokeStyle(lineWidth: isHoveringDock ? 2 : 1.5, dash: [5, 4])
+                            )
                     )
                     .frame(width: iconSize, height: iconSize)
+                    .scaleEffect(isHoveringDock ? 1.05 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHoveringDock)
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
         .frame(height: iconSize + 14)
+        .background(
+            Group {
+                if isDragging {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(borderColor.opacity(isHoveringDock ? 0.14 : 0.06))
+                } else {
+                    Color.clear
+                }
+            }
+        )
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
-        .background(Color.clear)
     }
     
     private var classicNavigationBody: some View {
@@ -1938,10 +2035,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func openNavigationView(view: AnyView) {
-        navigateTo = view
         if springBoardMode {
-            springBoardNavSheet = true
+            springBoardNavItem = LCSpringBoardNavItem(view: view)
         } else {
+            navigateTo = view
             isNavigationActive = true
         }
     }
@@ -1957,7 +2054,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     func closeNavigationView() {
         isNavigationActive = false
-        springBoardNavSheet = false
+        springBoardNavItem = nil
         navigateTo = nil
     }
     
@@ -2076,6 +2173,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
+}
+
+private struct LCSpringBoardNavItem: Identifiable {
+    let id = UUID()
+    let view: AnyView
 }
 
 private struct LCSpringBoardMenuRequest: Identifiable {
@@ -2435,6 +2537,7 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var iconGlobalFrame: (String) -> CGRect?
     var onBlankLongPress: (CGPoint) -> Void
     var onDragChanged: (String, CGPoint) -> Void
+    var onDropPerformed: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
     
     func makeCoordinator() -> Coordinator {
@@ -2619,7 +2722,15 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         }
         
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
-            parent.onDragEnded()
+            if let host = attachedHost,
+               let window = host.window,
+               let uid = session.items.first?.localObject as? String {
+                let hostPt = session.location(in: host)
+                let globalPt = host.convert(hostPt, to: window)
+                parent.onDropPerformed(uid, globalPt)
+            } else {
+                parent.onDragEnded()
+            }
         }
         
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession) {
