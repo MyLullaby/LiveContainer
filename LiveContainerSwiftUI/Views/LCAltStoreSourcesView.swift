@@ -613,7 +613,7 @@ struct LCSourcesView: View {
         .searchable(text: $searchContext.query, placement: .navigationBarDrawer(displayMode: .always))
 
         .onAppear {
-            if sharedModel.selectedTab == .sources {
+            if sharedModel.selectedTab == .sources || LCUtils.appGroupUserDefault.object(forKey: "LCSpringBoardMode") == nil || LCUtils.appGroupUserDefault.bool(forKey: "LCSpringBoardMode") {
                 viewModel.loadSourcesIfNeeded()
             }
             expandedSources = []

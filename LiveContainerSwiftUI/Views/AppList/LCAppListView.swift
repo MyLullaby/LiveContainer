@@ -94,7 +94,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var draggingApp: LCAppModel? = nil
     @State private var draggingAppId: String? = nil
     @State private var dragLocalPoint: CGPoint = .zero
+    @State private var springBoardCellFrames: [String: CGRect] = [:]
     @State private var lastEdgeFlipTime: Date = .distantPast
+    @State private var lastSwapTime: Date = .distantPast
     @State private var springBoardMenuApp: LCAppModel? = nil
     @State private var springBoardRemarkApp: LCAppModel? = nil
     @State private var springBoardRemarkText: String = ""
@@ -323,10 +325,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .environmentObject(sharedModel)
                 .environmentObject(downloadHelper)
         }
-        .sheet(isPresented: $springBoardSourcesSheet) {
+        .sheet(isPresented: $springBoardSourcesSheet, onDismiss: {
+            if sharedModel.selectedTab == .sources {
+                sharedModel.selectedTab = .apps
+            }
+        }) {
             LCSourcesView()
                 .environmentObject(sharedModel)
                 .environmentObject(downloadHelper)
+                .onAppear {
+                    sharedModel.selectedTab = .sources
+                }
+                .onChange(of: sharedModel.selectedTab) { tab in
+                    if tab == .apps {
+                        springBoardSourcesSheet = false
+                    }
+                }
         }
         .sheet(isPresented: $springBoardTweaksSheet) {
             LCTweaksView()
@@ -486,12 +500,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
             let totalPages = isSpringBoardEditing && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
-            let containerOrigin = geo.frame(in: .global).origin
             
             ZStack {
                 LCWallpaperBackgroundView()
                 
-                // Blank-area gestures
+                // Blank-area tap gestures (triple tap toggles hidden apps, single tap exits edit mode)
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 3) {
@@ -505,9 +518,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         if isSpringBoardEditing {
                             exitSpringBoardEditMode()
                         }
-                    }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        enterSpringBoardEditMode()
                     }
                 
                 VStack(spacing: 0) {
@@ -543,9 +553,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                             exitSpringBoardEditMode()
                                         }
                                     }
-                                    .onLongPressGesture(minimumDuration: 0.45) {
-                                        enterSpringBoardEditMode()
-                                    }
                                 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
                                     ForEach(pageApps, id: \.self) { app in
@@ -554,23 +561,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                             app: app,
                                             uid: uid,
                                             iconSize: iconSize,
-                                            showLabel: true,
-                                            containerOrigin: containerOrigin,
-                                            containerSize: geo.size,
-                                            topBarHeight: topBarHeight,
-                                            hPadding: hPadding,
-                                            colSpacing: colSpacing,
-                                            cols: cols,
-                                            rowStep: rowStep,
-                                            allApps: allApps,
-                                            pageCapacity: pageCapacity,
-                                            totalPages: totalPages
+                                            showLabel: true
                                         )
                                     }
                                 }
                                 .padding(.horizontal, hPadding)
                                 .padding(.top, 10)
-                                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: sharedAppSortManager.springBoardPages)
+                                .animation(.spring(response: 0.26, dampingFraction: 0.84), value: sharedAppSortManager.springBoardPages)
                             }
                             .tag(pageIndex)
                         }
@@ -602,16 +599,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         springBoardDock(
                             dockApps: layout.dock,
                             iconSize: iconSize,
-                            containerOrigin: containerOrigin,
-                            containerSize: geo.size,
-                            topBarHeight: topBarHeight,
-                            hPadding: hPadding,
-                            colSpacing: colSpacing,
-                            cols: cols,
-                            rowStep: rowStep,
-                            allApps: allApps,
-                            pageCapacity: pageCapacity,
-                            totalPages: totalPages,
                             isRegular: isRegular
                         )
                     } else {
@@ -637,6 +624,54 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .allowsHitTesting(false)
                     .zIndex(999)
                 }
+                
+                // Host-level gesture bridge: never destroyed when cells reorder or move across pages/dock
+                LCSpringBoardHostGestureBridge(
+                    isEditing: isSpringBoardEditing,
+                    topExclusionHeight: isSpringBoardEditing ? 60 : 0,
+                    hitTestAppId: { pt in
+                        for (uid, rect) in springBoardCellFrames {
+                            if rect.insetBy(dx: -6, dy: -6).contains(pt) {
+                                return uid
+                            }
+                        }
+                        return nil
+                    },
+                    onBlankLongPress: {
+                        enterSpringBoardEditMode()
+                    },
+                    onLongPressMenu: { uid in
+                        if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                            springBoardMenuApp = app
+                        }
+                    },
+                    onDragChanged: { uid, localPt in
+                        if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                            handleSpringBoardDragChanged(
+                                app: app,
+                                uid: uid,
+                                localPt: localPt,
+                                containerSize: geo.size,
+                                topBarHeight: topBarHeight,
+                                hPadding: hPadding,
+                                colSpacing: colSpacing,
+                                cols: cols,
+                                rowStep: rowStep,
+                                allApps: allApps,
+                                pageCapacity: pageCapacity,
+                                totalPages: totalPages
+                            )
+                        }
+                    },
+                    onDragEnded: {
+                        handleSpringBoardDragEnded()
+                    }
+                )
+                .allowsHitTesting(false)
+            }
+            .coordinateSpace(name: "springboard")
+            .onPreferenceChange(LCSpringBoardFrameKey.self) { frames in
+                springBoardCellFrames = frames
             }
             .onChange(of: totalPages) { newTotal in
                 if springBoardPage >= newTotal {
@@ -654,8 +689,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func handleSpringBoardDragChanged(
         app: LCAppModel,
         uid: String,
-        globalPoint: CGPoint,
-        containerOrigin: CGPoint,
+        localPt: CGPoint,
         containerSize: CGSize,
         topBarHeight: CGFloat,
         hPadding: CGFloat,
@@ -673,16 +707,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             draggingApp = app
             draggingAppId = uid
         }
-        let localPt = CGPoint(x: globalPoint.x - containerOrigin.x, y: globalPoint.y - containerOrigin.y)
         dragLocalPoint = localPt
         
-        let dockHitTop = containerSize.height - 96
+        let now = Date()
+        let dockHitTop = containerSize.height - 84
         if localPt.y >= dockHitTop {
-            // Dragging inside Dock region
+            guard now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
             let dockCount = sharedAppSortManager.dockAppIds.count
             if !sharedAppSortManager.dockAppIds.contains(uid) {
                 if dockCount < 4 {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                    lastSwapTime = now
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
                         sharedAppSortManager.pinToDock(uniqueId: uid)
                     }
                 }
@@ -691,7 +726,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 let targetIdx = min(max(0, Int(localPt.x / slotWidth)), dockCount - 1)
                 let targetId = sharedAppSortManager.dockAppIds[targetIdx]
                 if targetId != uid {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                    lastSwapTime = now
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
                         sharedAppSortManager.moveDockApp(sourceId: uid, beforeTargetId: targetId)
                     }
                 }
@@ -700,7 +736,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         // Edge auto-flip when dragging near left/right edge
-        let now = Date()
         if localPt.x < 34, springBoardPage > 0, now.timeIntervalSince(lastEdgeFlipTime) > 0.55 {
             lastEdgeFlipTime = now
             withAnimation(.easeInOut(duration: 0.25)) {
@@ -716,6 +751,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         
+        guard now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
+        
         // Reorder within / across current page
         let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
         let currentPageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
@@ -728,7 +765,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         if targetIdx < currentPageApps.count {
             if let targetUid = sharedAppSortManager.getUniqueIdentifier(for: currentPageApps[targetIdx]), targetUid != uid {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                lastSwapTime = now
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
                     sharedAppSortManager.moveSpringBoardApp(
                         sourceId: uid,
                         beforeTargetId: targetUid,
@@ -739,10 +777,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
             }
         } else {
-            // Dragged onto empty space on this page or onto the blank new page
             let alreadyOnThisPage = currentPageApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }
             if !alreadyOnThisPage {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                lastSwapTime = now
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
                     sharedAppSortManager.moveSpringBoardAppToPage(
                         sourceId: uid,
                         pageIndex: springBoardPage,
@@ -766,17 +804,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         app: LCAppModel,
         uid: String,
         iconSize: CGFloat,
-        showLabel: Bool,
-        containerOrigin: CGPoint,
-        containerSize: CGSize,
-        topBarHeight: CGFloat,
-        hPadding: CGFloat,
-        colSpacing: CGFloat,
-        cols: Int,
-        rowStep: CGFloat,
-        allApps: [LCAppModel],
-        pageCapacity: Int,
-        totalPages: Int
+        showLabel: Bool
     ) -> some View {
         let isDraggingThis = draggingAppId == uid
         ZStack {
@@ -793,38 +821,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
             )
             .opacity(isDraggingThis ? 0.0 : 1.0)
-            
-            LCSpringBoardTouchOverlay(
-                isEditing: isSpringBoardEditing,
-                onTap: {
-                    if !isSpringBoardEditing {
-                        Task { await launchSpringBoardApp(app) }
-                    }
-                },
-                onLongPressMenu: {
-                    springBoardMenuApp = app
-                },
-                onDragChanged: { globalPoint in
-                    handleSpringBoardDragChanged(
-                        app: app,
-                        uid: uid,
-                        globalPoint: globalPoint,
-                        containerOrigin: containerOrigin,
-                        containerSize: containerSize,
-                        topBarHeight: topBarHeight,
-                        hPadding: hPadding,
-                        colSpacing: colSpacing,
-                        cols: cols,
-                        rowStep: rowStep,
-                        allApps: allApps,
-                        pageCapacity: pageCapacity,
-                        totalPages: totalPages
-                    )
-                },
-                onDragEnded: {
-                    handleSpringBoardDragEnded()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !isSpringBoardEditing {
+                    Task { await launchSpringBoardApp(app) }
                 }
-            )
+            }
             
             if isSpringBoardEditing && !app.uiIsShared && !isDraggingThis {
                 VStack {
@@ -847,6 +849,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .frame(height: showLabel ? (iconSize + 28) : (iconSize + 12))
+        .background(
+            GeometryReader { cellGeo in
+                Color.clear.preference(
+                    key: LCSpringBoardFrameKey.self,
+                    value: uid.isEmpty ? [:] : [uid: cellGeo.frame(in: .named("springboard"))]
+                )
+            }
+        )
     }
     
     private func launchSpringBoardApp(_ app: LCAppModel, multitask: Bool? = nil) async {
@@ -996,16 +1006,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func springBoardDock(
         dockApps: [LCAppModel],
         iconSize: CGFloat,
-        containerOrigin: CGPoint,
-        containerSize: CGSize,
-        topBarHeight: CGFloat,
-        hPadding: CGFloat,
-        colSpacing: CGFloat,
-        cols: Int,
-        rowStep: CGFloat,
-        allApps: [LCAppModel],
-        pageCapacity: Int,
-        totalPages: Int,
         isRegular: Bool
     ) -> some View {
         HStack(spacing: isRegular ? 26 : 16) {
@@ -1015,17 +1015,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     app: app,
                     uid: uid,
                     iconSize: iconSize,
-                    showLabel: false,
-                    containerOrigin: containerOrigin,
-                    containerSize: containerSize,
-                    topBarHeight: topBarHeight,
-                    hPadding: hPadding,
-                    colSpacing: colSpacing,
-                    cols: cols,
-                    rowStep: rowStep,
-                    allApps: allApps,
-                    pageCapacity: pageCapacity,
-                    totalPages: totalPages
+                    showLabel: false
                 )
                 .frame(width: iconSize + 12)
             }
@@ -2235,94 +2225,185 @@ private struct LCSpringBoardIconContent: View {
     }
 }
 
-private struct LCSpringBoardTouchOverlay: UIViewRepresentable {
+private struct LCSpringBoardFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var isEditing: Bool
-    var onTap: () -> Void
-    var onLongPressMenu: () -> Void
-    var onDragChanged: (CGPoint) -> Void
+    var topExclusionHeight: CGFloat
+    var hitTestAppId: (CGPoint) -> String?
+    var onBlankLongPress: () -> Void
+    var onLongPressMenu: (String) -> Void
+    var onDragChanged: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
     
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
     
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> BridgeView {
+        let view = BridgeView()
         view.backgroundColor = .clear
-        
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = isEditing ? 0.08 : 0.30
-        longPress.allowableMovement = 1000
-        longPress.delegate = context.coordinator
-        tap.require(toFail: longPress)
-        
-        view.addGestureRecognizer(tap)
-        view.addGestureRecognizer(longPress)
-        context.coordinator.longPressGesture = longPress
+        view.isUserInteractionEnabled = false
+        context.coordinator.bridgeView = view
+        view.onAttach = { [weak coordinator = context.coordinator] host in
+            coordinator?.attach(to: host)
+        }
         return view
     }
     
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: BridgeView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.longPressGesture?.minimumPressDuration = isEditing ? 0.08 : 0.30
+        context.coordinator.bridgeView = uiView
+        context.coordinator.updateDuration(isEditing: isEditing)
+        if let host = uiView.superview {
+            context.coordinator.attach(to: host)
+        }
+    }
+    
+    static func dismantleUIView(_ uiView: BridgeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+    
+    final class BridgeView: UIView {
+        var onAttach: ((UIView) -> Void)?
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            if let host = superview {
+                onAttach?(host)
+            }
+        }
     }
     
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: LCSpringBoardTouchOverlay
-        weak var longPressGesture: UILongPressGestureRecognizer?
+        var parent: LCSpringBoardHostGestureBridge
+        weak var bridgeView: UIView?
+        private weak var attachedHost: UIView?
+        private var longPress: UILongPressGestureRecognizer?
         private var startPoint: CGPoint = .zero
-        private var didStartDragging = false
+        private var pendingAppId: String? = nil
+        private var activeDragId: String? = nil
+        private var disabledScrollViews: [UIScrollView] = []
         
-        init(parent: LCSpringBoardTouchOverlay) {
+        init(parent: LCSpringBoardHostGestureBridge) {
             self.parent = parent
         }
         
-        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            parent.onTap()
+        func attach(to host: UIView) {
+            guard attachedHost !== host else { return }
+            detach()
+            let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            lp.minimumPressDuration = parent.isEditing ? 0.08 : 0.30
+            lp.allowableMovement = 1000
+            lp.cancelsTouchesInView = false
+            lp.delegate = self
+            host.addGestureRecognizer(lp)
+            attachedHost = host
+            longPress = lp
         }
         
-        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            let pt = gesture.location(in: nil)
-            switch gesture.state {
-            case .began:
-                startPoint = pt
-                didStartDragging = false
-                let feedback = UIImpactFeedbackGenerator(style: .medium)
-                feedback.impactOccurred()
-                if parent.isEditing {
-                    didStartDragging = true
-                    parent.onDragChanged(pt)
-                }
-            case .changed:
-                let dx = pt.x - startPoint.x
-                let dy = pt.y - startPoint.y
-                if !didStartDragging && hypot(dx, dy) > 8 {
-                    didStartDragging = true
-                }
-                if didStartDragging {
-                    parent.onDragChanged(pt)
-                }
-            case .ended:
-                if didStartDragging {
-                    parent.onDragEnded()
-                } else if !parent.isEditing {
-                    parent.onLongPressMenu()
-                }
-                didStartDragging = false
-            case .cancelled, .failed:
-                if didStartDragging {
-                    parent.onDragEnded()
-                }
-                didStartDragging = false
-            default:
-                break
+        func detach() {
+            restoreScrollViews()
+            if let lp = longPress, let host = attachedHost {
+                host.removeGestureRecognizer(lp)
             }
+            longPress = nil
+            attachedHost = nil
+        }
+        
+        func updateDuration(isEditing: Bool) {
+            longPress?.minimumPressDuration = isEditing ? 0.08 : 0.30
+        }
+        
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let refView = bridgeView ?? attachedHost else { return false }
+            let pt = gestureRecognizer.location(in: refView)
+            if parent.topExclusionHeight > 0 && pt.y < parent.topExclusionHeight {
+                return false
+            }
+            return true
         }
         
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            // Allow horizontal swipe on TabView when not actively dragging an icon
-            return !didStartDragging
+            return activeDragId == nil
+        }
+        
+        private func disableScrollViews(in root: UIView) {
+            guard disabledScrollViews.isEmpty else { return }
+            var stack: [UIView] = [root]
+            while let current = stack.popLast() {
+                if let sv = current as? UIScrollView, sv.isScrollEnabled {
+                    sv.isScrollEnabled = false
+                    disabledScrollViews.append(sv)
+                }
+                stack.append(contentsOf: current.subviews)
+            }
+        }
+        
+        private func restoreScrollViews() {
+            for sv in disabledScrollViews {
+                sv.isScrollEnabled = true
+            }
+            disabledScrollViews.removeAll()
+        }
+        
+        @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard let host = attachedHost, let refView = bridgeView ?? attachedHost else { return }
+            let pt = gesture.location(in: refView)
+            switch gesture.state {
+            case .began:
+                startPoint = pt
+                pendingAppId = nil
+                activeDragId = nil
+                if let uid = parent.hitTestAppId(pt) {
+                    let feedback = UIImpactFeedbackGenerator(style: .medium)
+                    feedback.impactOccurred()
+                    if parent.isEditing {
+                        activeDragId = uid
+                        disableScrollViews(in: host)
+                        parent.onDragChanged(uid, pt)
+                    } else {
+                        pendingAppId = uid
+                    }
+                } else if !parent.isEditing {
+                    parent.onBlankLongPress()
+                }
+            case .changed:
+                if let uid = activeDragId {
+                    parent.onDragChanged(uid, pt)
+                } else if let uid = pendingAppId {
+                    if hypot(pt.x - startPoint.x, pt.y - startPoint.y) > 8 {
+                        activeDragId = uid
+                        pendingAppId = nil
+                        disableScrollViews(in: host)
+                        parent.onDragChanged(uid, pt)
+                    }
+                }
+            case .ended:
+                restoreScrollViews()
+                if activeDragId != nil {
+                    activeDragId = nil
+                    parent.onDragEnded()
+                } else if let uid = pendingAppId {
+                    pendingAppId = nil
+                    if !parent.isEditing {
+                        parent.onLongPressMenu(uid)
+                    }
+                }
+            case .cancelled, .failed:
+                restoreScrollViews()
+                pendingAppId = nil
+                if activeDragId != nil {
+                    activeDragId = nil
+                    parent.onDragEnded()
+                }
+            default:
+                break
+            }
         }
     }
 }
