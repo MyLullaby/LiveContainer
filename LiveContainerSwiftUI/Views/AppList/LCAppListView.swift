@@ -96,9 +96,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardCellFrames: [String: CGRect] = [:]
     @State private var lastEdgeFlipTime: Date = .distantPast
     @State private var lastSwapTime: Date = .distantPast
-    @State private var springBoardMenuApp: LCAppModel? = nil
-    @State private var springBoardMenuAnchor: CGRect = .zero
-    @State private var springBoardCenterMenuPresented = false
+    @State private var nativeMenuRequest: LCSpringBoardMenuRequest? = nil
     @State private var springBoardRemarkApp: LCAppModel? = nil
     @State private var springBoardRemarkText: String = ""
     @State private var springBoardUninstallApp: LCAppModel? = nil
@@ -423,16 +421,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private var springBoardBody: some View {
         GeometryReader { geo in
             let isRegular = horizontalSizeClass == .regular
-            let hPadding: CGFloat = isRegular ? 28 : 18
-            let colSpacing: CGFloat = isRegular ? 20 : 12
-            let rowSpacing: CGFloat = isRegular ? 18 : 12
-            let iconSize: CGFloat = isRegular ? 64 : 60
-            let cellHeight: CGFloat = iconSize + 28
-            let minColWidth: CGFloat = isRegular ? 92 : 76
+            let hPadding: CGFloat = isRegular ? 32 : 18
+            let colSpacing: CGFloat = isRegular ? 24 : 12
+            let rowSpacing: CGFloat = isRegular ? 22 : 12
+            let iconSize: CGFloat = isRegular ? 74 : 60
+            let labelFontSize: CGFloat = isRegular ? 14 : 12.5
+            let cellHeight: CGFloat = iconSize + (isRegular ? 32 : 28)
+            let minColWidth: CGFloat = isRegular ? 104 : 76
             let availableWidth = max(200, geo.size.width - hPadding * 2)
             let cols = max(4, Int((availableWidth + colSpacing) / (minColWidth + colSpacing)))
-            let topInset: CGFloat = 12
-            let dockReserved: CGFloat = 84
+            let topInset: CGFloat = isRegular ? 18 : 12
+            let dockReserved: CGFloat = iconSize + 24
             let dotsReserved: CGFloat = 24
             let availableGridHeight = max(120, geo.size.height - topInset - dockReserved - dotsReserved - 16)
             let rowStep: CGFloat = cellHeight + rowSpacing
@@ -443,11 +442,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let isDragging = draggingAppId != nil
             let totalPages = isDragging && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
+            let centerAnchor = CGRect(x: geo.size.width / 2 - 2, y: geo.size.height / 2 - 2, width: 4, height: 4)
             
             ZStack {
                 LCWallpaperBackgroundView()
                 
-                // Blank-area gestures: triple tap toggles hidden apps, double tap opens centered menu
+                // Blank-area gestures: triple tap toggles hidden apps, double tap opens centered native UIMenu
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 3) {
@@ -458,10 +458,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                     .onTapGesture(count: 2) {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                            springBoardMenuApp = nil
-                            springBoardCenterMenuPresented = true
-                        }
+                        nativeMenuRequest = LCSpringBoardMenuRequest(
+                            anchorRect: centerAnchor,
+                            menu: makeNativeCenterMenu()
+                        )
                     }
                 
                 VStack(spacing: 0) {
@@ -490,10 +490,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                         }
                                     }
                                     .onTapGesture(count: 2) {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                                            springBoardMenuApp = nil
-                                            springBoardCenterMenuPresented = true
-                                        }
+                                        nativeMenuRequest = LCSpringBoardMenuRequest(
+                                            anchorRect: centerAnchor,
+                                            menu: makeNativeCenterMenu()
+                                        )
                                     }
                                 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
@@ -503,6 +503,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                             app: app,
                                             uid: uid,
                                             iconSize: iconSize,
+                                            labelFontSize: labelFontSize,
+                                            cellHeight: cellHeight,
                                             showLabel: true
                                         )
                                     }
@@ -541,6 +543,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         springBoardDock(
                             dockApps: layout.dock,
                             iconSize: iconSize,
+                            labelFontSize: labelFontSize,
+                            cellHeight: cellHeight,
                             isRegular: isRegular,
                             isDragging: isDragging
                         )
@@ -554,6 +558,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     LCSpringBoardIconContent(
                         app: draggingApp,
                         iconSize: iconSize,
+                        labelFontSize: labelFontSize,
                         iconStyle: iconStyle,
                         colorScheme: colorScheme,
                         showLabel: false,
@@ -566,45 +571,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .zIndex(999)
                 }
                 
-                // Anchored popover menu right beside the double-tapped app icon
-                if let menuApp = springBoardMenuApp {
-                    Color.black.opacity(0.18)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                springBoardMenuApp = nil
-                            }
-                        }
-                        .zIndex(1000)
-                    
-                    springBoardAnchoredAppMenu(
-                        app: menuApp,
-                        anchor: springBoardMenuAnchor,
-                        containerSize: geo.size
-                    )
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .zIndex(1001)
-                }
-                
-                // Centered home screen menu on double-tapping blank area
-                if springBoardCenterMenuPresented {
-                    Color.black.opacity(0.28)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                springBoardCenterMenuPresented = false
-                            }
-                        }
-                        .zIndex(1002)
-                    
-                    springBoardCenteredMenu
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
-                        .zIndex(1003)
-                }
-                
-                // Host-level pure-drag gesture bridge (only activates on long-pressing an app icon)
+                // Host-level pure-drag & native UIMenu presenter bridge
                 LCSpringBoardHostGestureBridge(
-                    isDisabled: springBoardMenuApp != nil || springBoardCenterMenuPresented,
+                    isDisabled: false,
+                    menuRequest: $nativeMenuRequest,
                     hitTestAppId: { pt in
                         let visiblePageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
                         let visibleIds = Set((visiblePageApps + layout.dock).compactMap { sharedAppSortManager.getUniqueIdentifier(for: $0) })
@@ -629,6 +599,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 colSpacing: colSpacing,
                                 cols: cols,
                                 rowStep: rowStep,
+                                dockReserved: dockReserved,
                                 allApps: allApps,
                                 pageCapacity: pageCapacity,
                                 totalPages: max(1, layout.pages.count) + 1
@@ -668,6 +639,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         colSpacing: CGFloat,
         cols: Int,
         rowStep: CGFloat,
+        dockReserved: CGFloat,
         allApps: [LCAppModel],
         pageCapacity: Int,
         totalPages: Int
@@ -679,7 +651,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         dragLocalPoint = localPt
         
         let now = Date()
-        let dockHitTop = containerSize.height - 84
+        let dockHitTop = containerSize.height - dockReserved
         if localPt.y >= dockHitTop {
             guard now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
             let dockCount = sharedAppSortManager.dockAppIds.count
@@ -772,12 +744,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         app: LCAppModel,
         uid: String,
         iconSize: CGFloat,
+        labelFontSize: CGFloat,
+        cellHeight: CGFloat,
         showLabel: Bool
     ) -> some View {
         let isDraggingThis = draggingAppId == uid
         LCSpringBoardIconContent(
             app: app,
             iconSize: iconSize,
+            labelFontSize: labelFontSize,
             iconStyle: iconStyle,
             colorScheme: colorScheme,
             showLabel: showLabel,
@@ -787,16 +762,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             let anchor = springBoardCellFrames[uid] ?? CGRect(x: 100, y: 200, width: iconSize, height: iconSize)
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-                springBoardCenterMenuPresented = false
-                springBoardMenuAnchor = anchor
-                springBoardMenuApp = app
-            }
+            nativeMenuRequest = LCSpringBoardMenuRequest(
+                anchorRect: anchor,
+                menu: makeNativeAppMenu(for: app)
+            )
         }
         .onTapGesture(count: 1) {
             Task { await launchSpringBoardApp(app) }
         }
-        .frame(height: showLabel ? (iconSize + 28) : (iconSize + 12))
+        .frame(height: showLabel ? cellHeight : (iconSize + 12))
         .background(
             GeometryReader { cellGeo in
                 Color.clear.preference(
@@ -807,210 +781,144 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )
     }
     
-    private func springBoardAnchoredAppMenu(app: LCAppModel, anchor: CGRect, containerSize: CGSize) -> some View {
-        let menuWidth: CGFloat = 216
+    private func makeNativeAppMenu(for app: LCAppModel) -> UIMenu {
+        var groups: [UIMenuElement] = []
+        
+        if app.uiContainers.count > 1 {
+            let containerActions = app.uiContainers.map { container in
+                UIAction(
+                    title: container.name,
+                    state: container == app.uiSelectedContainer ? .on : .off
+                ) { _ in
+                    app.uiSelectedContainer = container
+                }
+            }
+            groups.append(UIMenu(title: "Containers", options: .displayInline, children: containerActions))
+        }
+        
+        var mainActions: [UIMenuElement] = []
+        
+        mainActions.append(UIAction(
+            title: "lc.appBanner.editRemark".loc,
+            image: UIImage(systemName: "pencil")
+        ) { _ in
+            springBoardRemarkText = app.uiRemark
+            springBoardRemarkApp = app
+        })
+        
+        if !app.uiIsShared, let folderName = app.uiSelectedContainer?.folderName {
+            mainActions.append(UIAction(
+                title: "lc.appBanner.openDataFolder".loc,
+                image: UIImage(systemName: "folder")
+            ) { _ in
+                if let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") {
+                    UIApplication.shared.open(url)
+                }
+            })
+        }
+        
+        if #available(iOS 16.0, *) {
+            let isMT = app.shouldLaunchInMultitaskMode
+            mainActions.append(UIAction(
+                title: isMT ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc,
+                image: UIImage(systemName: isMT ? "play.fill" : "macwindow.badge.plus")
+            ) { _ in
+                Task { await launchSpringBoardApp(app, multitask: !isMT) }
+            })
+        }
+        
         let inDock = sharedAppSortManager.isInDock(app)
         let canPin = inDock || sharedAppSortManager.dockAppIds.count < 4
+        mainActions.append(UIAction(
+            title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
+            image: UIImage(systemName: inDock ? "pin.slash" : "pin"),
+            attributes: canPin ? [] : .disabled
+        ) { _ in
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                if inDock {
+                    sharedAppSortManager.unpinFromDock(app, toPage: springBoardPage)
+                } else {
+                    sharedAppSortManager.pinToDock(app)
+                }
+            }
+        })
         
-        // Estimate row count to place neatly below or above the icon without clipping
-        var rowCount = 4 // remark, multitask, settings, pin
-        if app.uiContainers.count > 1 { rowCount += app.uiContainers.count }
-        if !app.uiIsShared && app.uiSelectedContainer != nil { rowCount += 1 }
-        if !app.uiIsShared { rowCount += 1 }
-        let estimatedHeight = CGFloat(rowCount) * 42 + 34
+        mainActions.append(UIAction(
+            title: "lc.tabView.settings".loc,
+            image: UIImage(systemName: "gearshape")
+        ) { _ in
+            openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
+        })
         
-        let clampedX = min(max(menuWidth / 2 + 12, anchor.midX), containerSize.width - menuWidth / 2 - 12)
-        let showAbove = (anchor.maxY + 10 + estimatedHeight) > (containerSize.height - 20)
-        let posY: CGFloat = showAbove
-            ? max(estimatedHeight / 2 + 16, anchor.minY - 10 - estimatedHeight / 2)
-            : min(containerSize.height - estimatedHeight / 2 - 16, anchor.maxY + 10 + estimatedHeight / 2)
+        groups.append(UIMenu(title: "", options: .displayInline, children: mainActions))
         
-        return VStack(spacing: 0) {
-            Text(app.preferredDisplayName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-            Divider()
-            
-            if app.uiContainers.count > 1 {
-                ForEach(app.uiContainers, id: \.self) { container in
-                    springBoardMenuRow(
-                        title: container.name,
-                        systemImage: container == app.uiSelectedContainer ? "checkmark" : "shippingbox"
-                    ) {
-                        app.uiSelectedContainer = container
-                        springBoardMenuApp = nil
-                    }
-                    Divider()
-                }
+        if !app.uiIsShared {
+            let uninstallAction = UIAction(
+                title: "lc.appBanner.uninstall".loc,
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { _ in
+                springBoardUninstallApp = app
             }
-            
-            if !app.uiIsShared, let folderName = app.uiSelectedContainer?.folderName {
-                springBoardMenuRow(title: "lc.appBanner.openDataFolder".loc, systemImage: "folder") {
-                    springBoardMenuApp = nil
-                    if let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") {
-                        UIApplication.shared.open(url)
-                    }
-                }
-                Divider()
-            }
-            
-            springBoardMenuRow(title: "lc.appBanner.editRemark".loc, systemImage: "pencil") {
-                springBoardMenuApp = nil
-                springBoardRemarkText = app.uiRemark
-                springBoardRemarkApp = app
-            }
-            Divider()
-            
-            if #available(iOS 16.0, *) {
-                let isMT = app.shouldLaunchInMultitaskMode
-                springBoardMenuRow(
-                    title: isMT ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc,
-                    systemImage: isMT ? "play.fill" : "macwindow.badge.plus"
-                ) {
-                    springBoardMenuApp = nil
-                    Task { await launchSpringBoardApp(app, multitask: !isMT) }
-                }
-                Divider()
-            }
-            
-            if canPin {
-                springBoardMenuRow(
-                    title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
-                    systemImage: inDock ? "pin.slash" : "pin"
-                ) {
-                    springBoardMenuApp = nil
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        if inDock {
-                            sharedAppSortManager.unpinFromDock(app, toPage: springBoardPage)
-                        } else {
-                            sharedAppSortManager.pinToDock(app)
-                        }
-                    }
-                }
-                Divider()
-            }
-            
-            springBoardMenuRow(title: "lc.tabView.settings".loc, systemImage: "gearshape") {
-                springBoardMenuApp = nil
-                openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
-            }
-            
-            if !app.uiIsShared {
-                Divider()
-                springBoardMenuRow(title: "lc.appBanner.uninstall".loc, systemImage: "trash", isDestructive: true) {
-                    springBoardMenuApp = nil
-                    springBoardUninstallApp = app
-                }
-            }
+            groups.append(UIMenu(title: "", options: .displayInline, children: [uninstallAction]))
         }
-        .frame(width: menuWidth)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
-        .position(x: clampedX, y: posY)
+        
+        return UIMenu(title: app.preferredDisplayName, children: groups)
     }
     
-    private var springBoardCenteredMenu: some View {
-        VStack(spacing: 0) {
-            if sharedModel.multiLCStatus != 2 {
-                springBoardMenuRow(title: "lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
-                    springBoardCenterMenuPresented = false
+    private func makeNativeCenterMenu() -> UIMenu {
+        var groups: [UIMenuElement] = []
+        
+        if sharedModel.multiLCStatus != 2 {
+            let installActions = [
+                UIAction(title: "lc.appList.installFromIpa".loc, image: UIImage(systemName: "doc.badge.plus")) { _ in
                     choosingIPA = true
-                }
-                Divider()
-                springBoardMenuRow(title: "lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
-                    springBoardCenterMenuPresented = false
+                },
+                UIAction(title: "lc.appList.installFromUrl".loc, image: UIImage(systemName: "link.badge.plus")) { _ in
                     Task { await startInstallFromUrl() }
-                }
-                Divider()
-                springBoardMenuRow(title: "导入插件", systemImage: "puzzlepiece.extension") {
-                    springBoardCenterMenuPresented = false
+                },
+                UIAction(title: "导入插件", image: UIImage(systemName: "puzzlepiece.extension")) { _ in
                     choosingPlugin = true
                 }
-                Divider()
-            }
-            
-            if UserDefaults.sideStoreExist() {
-                springBoardMenuRow(title: "SideStore", systemImage: "bolt.fill") {
-                    springBoardCenterMenuPresented = false
-                    LCUtils.openSideStore(delegate: self)
-                }
-                Divider()
-            }
-            
-            if sharedModel.multiLCStatus != 2 {
-                springBoardMenuRow(title: "lc.tabView.sources".loc, systemImage: "books.vertical") {
-                    springBoardCenterMenuPresented = false
-                    springBoardSourcesSheet = true
-                }
-                Divider()
-                springBoardMenuRow(title: "lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver") {
-                    springBoardCenterMenuPresented = false
-                    springBoardTweaksSheet = true
-                }
-                Divider()
-            }
-            
-            springBoardMenuRow(title: "lc.wallpaper.title".loc, systemImage: "photo") {
-                springBoardCenterMenuPresented = false
+            ]
+            groups.append(UIMenu(title: "", options: .displayInline, children: installActions))
+        }
+        
+        var featureActions: [UIMenuElement] = []
+        if UserDefaults.sideStoreExist() {
+            featureActions.append(UIAction(title: "SideStore", image: UIImage(systemName: "bolt.fill")) { _ in
+                LCUtils.openSideStore(delegate: self)
+            })
+        }
+        if sharedModel.multiLCStatus != 2 {
+            featureActions.append(UIAction(title: "lc.tabView.sources".loc, image: UIImage(systemName: "books.vertical")) { _ in
+                springBoardSourcesSheet = true
+            })
+            featureActions.append(UIAction(title: "lc.tabView.tweaks".loc, image: UIImage(systemName: "wrench.and.screwdriver")) { _ in
+                springBoardTweaksSheet = true
+            })
+        }
+        if !featureActions.isEmpty {
+            groups.append(UIMenu(title: "", options: .displayInline, children: featureActions))
+        }
+        
+        let systemActions = [
+            UIAction(title: "lc.wallpaper.title".loc, image: UIImage(systemName: "photo")) { _ in
                 springBoardWallpaperSheet = true
-            }
-            Divider()
-            
-            springBoardMenuRow(title: "lc.appList.openLink".loc, systemImage: "link") {
-                springBoardCenterMenuPresented = false
+            },
+            UIAction(title: "lc.appList.openLink".loc, image: UIImage(systemName: "link")) { _ in
                 Task { await onOpenWebViewTapped() }
-            }
-            Divider()
-            
-            springBoardMenuRow(title: "lc.tabView.settings".loc, systemImage: "gearshape") {
-                springBoardCenterMenuPresented = false
+            },
+            UIAction(title: "lc.tabView.settings".loc, image: UIImage(systemName: "gearshape")) { _ in
                 springBoardSettingsSheet = true
-            }
-            Divider()
-            
-            springBoardMenuRow(title: "lc.helpView.title".loc, systemImage: "questionmark.circle") {
-                springBoardCenterMenuPresented = false
+            },
+            UIAction(title: "lc.helpView.title".loc, image: UIImage(systemName: "questionmark.circle")) { _ in
                 helpPresent = true
             }
-        }
-        .frame(width: 248)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
-    }
-    
-    private func springBoardMenuRow(
-        title: String,
-        systemImage: String,
-        isDestructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundColor(isDestructive ? .red : .primary)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: systemImage)
-                    .font(.system(size: 15))
-                    .foregroundColor(isDestructive ? .red : .secondary)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 42)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        ]
+        groups.append(UIMenu(title: "", options: .displayInline, children: systemActions))
+        
+        return UIMenu(title: "", children: groups)
     }
     
     private func launchSpringBoardApp(_ app: LCAppModel, multitask: Bool? = nil) async {
@@ -1065,22 +973,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func springBoardDock(
         dockApps: [LCAppModel],
         iconSize: CGFloat,
+        labelFontSize: CGFloat,
+        cellHeight: CGFloat,
         isRegular: Bool,
         isDragging: Bool
     ) -> some View {
-        HStack(spacing: isRegular ? 26 : 16) {
+        HStack(spacing: isRegular ? 28 : 16) {
             ForEach(dockApps, id: \.self) { app in
                 let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
                 springBoardAppCell(
                     app: app,
                     uid: uid,
                     iconSize: iconSize,
+                    labelFontSize: labelFontSize,
+                    cellHeight: cellHeight,
                     showLabel: false
                 )
-                .frame(width: iconSize + 12)
+                .frame(width: iconSize + (isRegular ? 18 : 12))
             }
             if isDragging && dockApps.count < 4 {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
                     .strokeBorder(
                         (wallpaperStore.useLightText ? Color.white : Color.primary).opacity(0.35),
                         style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
@@ -2198,9 +2110,16 @@ extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
 }
 
+private struct LCSpringBoardMenuRequest: Identifiable {
+    let id = UUID()
+    let anchorRect: CGRect
+    let menu: UIMenu
+}
+
 private struct LCSpringBoardIconContent: View {
     @ObservedObject var app: LCAppModel
     let iconSize: CGFloat
+    let labelFontSize: CGFloat
     let iconStyle: Int
     let colorScheme: ColorScheme
     let showLabel: Bool
@@ -2232,7 +2151,7 @@ private struct LCSpringBoardIconContent: View {
             
             if showLabel {
                 Text(app.preferredDisplayName)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: labelFontSize, weight: .medium))
                     .foregroundColor(useLightText ? .white : .primary)
                     .shadow(color: useLightText ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
                     .lineLimit(1)
@@ -2253,6 +2172,7 @@ private struct LCSpringBoardFrameKey: PreferenceKey {
 
 private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var isDisabled: Bool
+    @Binding var menuRequest: LCSpringBoardMenuRequest?
     var hitTestAppId: (CGPoint) -> String?
     var onDragChanged: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
@@ -2277,6 +2197,9 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         context.coordinator.bridgeView = uiView
         if let vc = uiView.owningViewController() {
             context.coordinator.attach(to: vc)
+        }
+        if let request = menuRequest {
+            context.coordinator.presentNativeMenu(request)
         }
     }
     
@@ -2312,6 +2235,8 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         private weak var attachedVC: UIViewController?
         private weak var attachedHost: UIView?
         private var longPress: UILongPressGestureRecognizer?
+        private var menuTriggerButton: UIButton?
+        private var lastPresentedMenuId: UUID?
         private var activeDragId: String? = nil
         private var disabledScrollViews: [UIScrollView] = []
         
@@ -2329,9 +2254,19 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             lp.cancelsTouchesInView = false
             lp.delegate = self
             host.addGestureRecognizer(lp)
+            
+            let button = UIButton(type: .system)
+            button.backgroundColor = .clear
+            button.alpha = 0.02
+            button.isUserInteractionEnabled = false
+            button.showsMenuAsPrimaryAction = true
+            button.frame = .zero
+            host.addSubview(button)
+            
             attachedVC = vc
             attachedHost = host
             longPress = lp
+            menuTriggerButton = button
         }
         
         func detach() {
@@ -2339,9 +2274,39 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             if let lp = longPress, let host = attachedHost {
                 host.removeGestureRecognizer(lp)
             }
+            menuTriggerButton?.removeFromSuperview()
+            menuTriggerButton = nil
             longPress = nil
             attachedHost = nil
             attachedVC = nil
+        }
+        
+        func presentNativeMenu(_ request: LCSpringBoardMenuRequest) {
+            guard lastPresentedMenuId != request.id,
+                  let host = attachedHost,
+                  let refView = bridgeView,
+                  let button = menuTriggerButton else {
+                return
+            }
+            lastPresentedMenuId = request.id
+            let converted = refView.convert(request.anchorRect, to: host)
+            button.frame = converted
+            button.menu = request.menu
+            host.bringSubviewToFront(button)
+            button.isUserInteractionEnabled = true
+            host.layoutIfNeeded()
+            if #available(iOS 17.4, *) {
+                button.performPrimaryAction()
+            } else if let interaction = button.contextMenuInteraction {
+                let selector = NSSelectorFromString("_presentMenuAtLocation:")
+                if interaction.responds(to: selector) {
+                    interaction.perform(selector, with: NSValue(cgPoint: CGPoint(x: converted.width / 2, y: converted.height / 2)))
+                }
+            }
+            DispatchQueue.main.async {
+                self.parent.menuRequest = nil
+                button.isUserInteractionEnabled = false
+            }
         }
         
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
