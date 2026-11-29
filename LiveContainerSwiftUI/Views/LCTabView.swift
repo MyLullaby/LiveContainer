@@ -35,10 +35,14 @@ struct LCTabView: View {
                     .onChange(of: sharedModel.selectedTab) { newTab in
                         if newTab == .sources || newTab == .settings || newTab == .tweaks {
                             springBoardModalTab = newTab
+                        } else if newTab == .apps {
+                            springBoardModalTab = nil
                         }
                     }
                     .sheet(item: $springBoardModalTab, onDismiss: {
-                        sharedModel.selectedTab = .apps
+                        if sharedModel.selectedTab != .apps {
+                            sharedModel.selectedTab = .apps
+                        }
                     }) { tab in
                         Group {
                             switch tab {
@@ -88,6 +92,12 @@ struct LCTabView: View {
                         sharedModel.selectedTab = .apps
                     }
                 }
+            }
+        }
+        .onChange(of: springBoardMode) { isSB in
+            if isSB {
+                springBoardModalTab = nil
+                sharedModel.selectedTab = .apps
             }
         }
         .downloadAlert(helper: downloadHelper)
