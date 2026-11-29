@@ -97,7 +97,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var lastEdgeFlipTime: Date = .distantPast
     @State private var lastSwapTime: Date = .distantPast
     @State private var launchingAppId: String? = nil
-    @State private var pressedAppId: String? = nil
     @State private var nativeMenuRequest: LCSpringBoardMenuRequest? = nil
     @State private var springBoardRemarkApp: LCAppModel? = nil
     @State private var springBoardRemarkText: String = ""
@@ -444,12 +443,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let isDragging = draggingAppId != nil
             let totalPages = isDragging && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
-            let centerAnchor = CGRect(x: geo.size.width / 2 - 2, y: geo.size.height / 2 - 2, width: 4, height: 4)
+            let containerGlobalFrame = geo.frame(in: .global)
+            // Place anchor near the top edge of where a ~320pt menu should sit so UIKit expands it centered on screen
+            let centeredMenuTopY = max(containerGlobalFrame.minY + 80, containerGlobalFrame.midY - 160)
+            let centerMenuGlobalAnchor = CGRect(x: containerGlobalFrame.midX - 2, y: centeredMenuTopY, width: 4, height: 4)
             
             ZStack {
                 LCWallpaperBackgroundView()
                 
-                // Blank-area gestures: triple tap toggles hidden apps, double tap opens centered native UIMenu
+                // Blank-area triple tap toggles hidden apps (long press is handled by host bridge)
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 3) {
@@ -458,12 +460,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         } else {
                             Task { await authenticateUser() }
                         }
-                    }
-                    .onTapGesture(count: 2) {
-                        nativeMenuRequest = LCSpringBoardMenuRequest(
-                            anchorRect: centerAnchor,
-                            menu: makeNativeCenterMenu()
-                        )
                     }
                 
                 VStack(spacing: 0) {
@@ -490,12 +486,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                         } else {
                                             Task { await authenticateUser() }
                                         }
-                                    }
-                                    .onTapGesture(count: 2) {
-                                        nativeMenuRequest = LCSpringBoardMenuRequest(
-                                            anchorRect: centerAnchor,
-                                            menu: makeNativeCenterMenu()
-                                        )
                                     }
                                 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
@@ -575,31 +565,44 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .zIndex(999)
                 }
                 
-                // Host-level pure-drag, instant touch-down feedback & native UIMenu presenter bridge
+                // Host-level long-press bridge:
+                // - Long-press app & drag -> reorder/page/dock without entering edit mode
+                // - Long-press app & release -> native UIMenu anchored precisely on that icon
+                // - Long-press blank area -> native UIMenu centered on screen
                 LCSpringBoardHostGestureBridge(
-                    isDisabled: false,
                     menuRequest: $nativeMenuRequest,
-                    hitTestAppId: { pt in
+                    hitTestAppId: { globalPt in
                         let visiblePageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
                         let visibleIds = Set((visiblePageApps + layout.dock).compactMap { sharedAppSortManager.getUniqueIdentifier(for: $0) })
                         for (uid, rect) in springBoardCellFrames where visibleIds.contains(uid) {
                             if rect.width > 0, rect.height > 0,
-                               rect.maxX > 0, rect.minX < geo.size.width,
-                               rect.insetBy(dx: -8, dy: -8).contains(pt) {
+                               rect.maxX > containerGlobalFrame.minX, rect.minX < containerGlobalFrame.maxX,
+                               rect.insetBy(dx: -8, dy: -8).contains(globalPt) {
                                 return uid
                             }
                         }
                         return nil
                     },
-                    onPressedChanged: { uid in
-                        if pressedAppId != uid {
-                            withAnimation(.easeOut(duration: uid != nil ? 0.08 : 0.16)) {
-                                pressedAppId = uid
-                            }
-                        }
+                    onBlankLongPress: { _ in
+                        nativeMenuRequest = LCSpringBoardMenuRequest(
+                            globalAnchorRect: centerMenuGlobalAnchor,
+                            menu: makeNativeCenterMenu()
+                        )
                     },
-                    onDragChanged: { uid, localPt in
+                    onAppLongPressMenu: { uid in
+                        guard let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) else { return }
+                        let rect = springBoardCellFrames[uid] ?? centerMenuGlobalAnchor
+                        nativeMenuRequest = LCSpringBoardMenuRequest(
+                            globalAnchorRect: rect,
+                            menu: makeNativeAppMenu(for: app)
+                        )
+                    },
+                    onDragChanged: { uid, globalPt in
                         if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                            let localPt = CGPoint(
+                                x: globalPt.x - containerGlobalFrame.minX,
+                                y: globalPt.y - containerGlobalFrame.minY
+                            )
                             handleSpringBoardDragChanged(
                                 app: app,
                                 uid: uid,
@@ -623,7 +626,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 )
                 .allowsHitTesting(false)
             }
-            .coordinateSpace(name: "springboard")
             .onPreferenceChange(LCSpringBoardFrameKey.self) { frames in
                 springBoardCellFrames = frames
             }
@@ -760,38 +762,31 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         showLabel: Bool
     ) -> some View {
         let isDraggingThis = draggingAppId == uid
-        LCSpringBoardIconContent(
-            app: app,
-            iconSize: iconSize,
-            labelFontSize: labelFontSize,
-            iconStyle: iconStyle,
-            colorScheme: colorScheme,
-            showLabel: showLabel,
-            useLightText: wallpaperStore.useLightText,
-            isPressed: pressedAppId == uid,
-            isLaunching: launchingAppId == uid
-        )
-        .opacity(isDraggingThis ? 0.0 : 1.0)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let anchor = springBoardCellFrames[uid] ?? CGRect(x: 100, y: 200, width: iconSize, height: iconSize)
-            nativeMenuRequest = LCSpringBoardMenuRequest(
-                anchorRect: anchor,
-                menu: makeNativeAppMenu(for: app)
-            )
-        }
-        .onTapGesture(count: 1) {
-            guard launchingAppId != uid else { return }
+        Button {
+            guard launchingAppId != uid, draggingAppId == nil else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             Task { await launchSpringBoardApp(app, uid: uid) }
+        } label: {
+            LCSpringBoardIconContent(
+                app: app,
+                iconSize: iconSize,
+                labelFontSize: labelFontSize,
+                iconStyle: iconStyle,
+                colorScheme: colorScheme,
+                showLabel: showLabel,
+                useLightText: wallpaperStore.useLightText,
+                isPressed: false,
+                isLaunching: launchingAppId == uid
+            )
         }
+        .buttonStyle(LCSpringBoardIconButtonStyle(iconSize: iconSize))
+        .opacity(isDraggingThis ? 0.0 : 1.0)
         .frame(height: showLabel ? cellHeight : (iconSize + 12))
         .background(
             GeometryReader { cellGeo in
                 Color.clear.preference(
                     key: LCSpringBoardFrameKey.self,
-                    value: uid.isEmpty ? [:] : [uid: cellGeo.frame(in: .named("springboard"))]
+                    value: uid.isEmpty ? [:] : [uid: cellGeo.frame(in: .global)]
                 )
             }
         )
@@ -885,22 +880,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func makeNativeCenterMenu() -> UIMenu {
         var groups: [UIMenuElement] = []
         
-        if sharedModel.multiLCStatus != 2 {
-            let installActions = [
-                UIAction(title: "lc.appList.installFromIpa".loc, image: UIImage(systemName: "doc.badge.plus")) { _ in
-                    choosingIPA = true
-                },
-                UIAction(title: "lc.appList.installFromUrl".loc, image: UIImage(systemName: "link.badge.plus")) { _ in
-                    Task { await startInstallFromUrl() }
-                },
-                UIAction(title: "导入插件", image: UIImage(systemName: "puzzlepiece.extension")) { _ in
-                    choosingPlugin = true
-                }
-            ]
-            groups.append(UIMenu(title: "", options: .displayInline, children: installActions))
-        }
-        
         var featureActions: [UIMenuElement] = []
+        if sharedModel.multiLCStatus != 2 {
+            let installSubmenu = UIMenu(
+                title: "lc.appList.installation".loc,
+                image: UIImage(systemName: "plus.app"),
+                children: [
+                    UIAction(title: "lc.appList.installFromIpa".loc, image: UIImage(systemName: "doc.badge.plus")) { _ in
+                        choosingIPA = true
+                    },
+                    UIAction(title: "lc.appList.installFromUrl".loc, image: UIImage(systemName: "link.badge.plus")) { _ in
+                        Task { await startInstallFromUrl() }
+                    },
+                    UIAction(title: "导入插件", image: UIImage(systemName: "puzzlepiece.extension")) { _ in
+                        choosingPlugin = true
+                    }
+                ]
+            )
+            featureActions.append(installSubmenu)
+        }
         if UserDefaults.sideStoreExist() {
             featureActions.append(UIAction(title: "SideStore", image: UIImage(systemName: "bolt.fill")) { _ in
                 LCUtils.openSideStore(delegate: self)
@@ -2140,8 +2138,19 @@ extension View {
 
 private struct LCSpringBoardMenuRequest: Identifiable {
     let id = UUID()
-    let anchorRect: CGRect
+    let globalAnchorRect: CGRect
     let menu: UIMenu
+}
+
+private struct LCSpringBoardIconButtonStyle: ButtonStyle {
+    let iconSize: CGFloat
+    
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
+            .brightness(configuration.isPressed ? -0.15 : 0.0)
+            .animation(.easeOut(duration: configuration.isPressed ? 0.08 : 0.18), value: configuration.isPressed)
+    }
 }
 
 private struct LCSpringBoardIconContent: View {
@@ -2224,44 +2233,11 @@ private struct LCSpringBoardFrameKey: PreferenceKey {
     }
 }
 
-private final class LCSpringBoardTouchDownRecognizer: UIGestureRecognizer {
-    var onTouchBegan: ((CGPoint) -> Void)?
-    var onTouchMoved: ((CGPoint) -> Void)?
-    var onTouchFinished: (() -> Void)?
-    
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesBegan(touches, with: event)
-        if let touch = touches.first, let view = self.view {
-            onTouchBegan?(touch.location(in: view))
-        }
-        state = .possible
-    }
-    
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesMoved(touches, with: event)
-        if let touch = touches.first, let view = self.view {
-            onTouchMoved?(touch.location(in: view))
-        }
-    }
-    
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesEnded(touches, with: event)
-        onTouchFinished?()
-        state = .failed
-    }
-    
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesCancelled(touches, with: event)
-        onTouchFinished?()
-        state = .failed
-    }
-}
-
 private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
-    var isDisabled: Bool
     @Binding var menuRequest: LCSpringBoardMenuRequest?
     var hitTestAppId: (CGPoint) -> String?
-    var onPressedChanged: (String?) -> Void
+    var onBlankLongPress: (CGPoint) -> Void
+    var onAppLongPressMenu: (String) -> Void
     var onDragChanged: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
     
@@ -2323,10 +2299,10 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         private weak var attachedVC: UIViewController?
         private weak var attachedHost: UIView?
         private var longPress: UILongPressGestureRecognizer?
-        private var touchDown: LCSpringBoardTouchDownRecognizer?
         private var menuTriggerButton: UIButton?
         private var lastPresentedMenuId: UUID?
-        private var pressedStartPoint: CGPoint = .zero
+        private var startGlobalPoint: CGPoint = .zero
+        private var pendingAppId: String? = nil
         private var activeDragId: String? = nil
         private var disabledScrollViews: [UIScrollView] = []
         
@@ -2339,42 +2315,15 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             guard attachedHost !== host else { return }
             detach()
             let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-            lp.minimumPressDuration = 0.25
+            lp.minimumPressDuration = 0.28
             lp.allowableMovement = 1000
-            lp.cancelsTouchesInView = false
+            lp.cancelsTouchesInView = true
             lp.delegate = self
             host.addGestureRecognizer(lp)
-            
-            let td = LCSpringBoardTouchDownRecognizer()
-            td.cancelsTouchesInView = false
-            td.delaysTouchesBegan = false
-            td.delegate = self
-            td.onTouchBegan = { [weak self] hostPt in
-                guard let self, let refView = self.bridgeView,
-                      self.attachedVC?.presentedViewController == nil,
-                      self.activeDragId == nil else { return }
-                let localPt = host.convert(hostPt, to: refView)
-                if let uid = self.parent.hitTestAppId(localPt) {
-                    self.pressedStartPoint = localPt
-                    self.parent.onPressedChanged(uid)
-                }
-            }
-            td.onTouchMoved = { [weak self] hostPt in
-                guard let self, let refView = self.bridgeView else { return }
-                let localPt = host.convert(hostPt, to: refView)
-                if hypot(localPt.x - self.pressedStartPoint.x, localPt.y - self.pressedStartPoint.y) > 14 {
-                    self.parent.onPressedChanged(nil)
-                }
-            }
-            td.onTouchFinished = { [weak self] in
-                self?.parent.onPressedChanged(nil)
-            }
-            host.addGestureRecognizer(td)
             
             attachedVC = vc
             attachedHost = host
             longPress = lp
-            touchDown = td
         }
         
         func detach() {
@@ -2382,13 +2331,9 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             if let lp = longPress, let host = attachedHost {
                 host.removeGestureRecognizer(lp)
             }
-            if let td = touchDown, let host = attachedHost {
-                host.removeGestureRecognizer(td)
-            }
             menuTriggerButton?.removeFromSuperview()
             menuTriggerButton = nil
             longPress = nil
-            touchDown = nil
             attachedHost = nil
             attachedVC = nil
         }
@@ -2396,15 +2341,14 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         func presentNativeMenu(_ request: LCSpringBoardMenuRequest) {
             guard lastPresentedMenuId != request.id,
                   let host = attachedHost,
-                  let refView = bridgeView else {
+                  let window = host.window else {
                 return
             }
             lastPresentedMenuId = request.id
-            parent.onPressedChanged(nil)
             
-            // Recreate a fresh UIButton at the exact anchor rect so UIKit never reuses cached anchor geometry
+            // Convert directly from window/global coordinates to host coordinates (0-pixel offset)
             menuTriggerButton?.removeFromSuperview()
-            let converted = refView.convert(request.anchorRect, to: host)
+            let converted = window.convert(request.globalAnchorRect, to: host)
             let button = UIButton(type: .system)
             button.backgroundColor = .clear
             button.alpha = 0.02
@@ -2433,26 +2377,18 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         }
         
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === touchDown {
-                return true
-            }
-            guard !parent.isDisabled,
-                  let refView = bridgeView,
-                  refView.window != nil,
+            guard let refView = bridgeView,
+                  let window = refView.window,
                   attachedVC?.presentedViewController == nil else {
                 return false
             }
-            let pt = gestureRecognizer.location(in: refView)
-            guard refView.bounds.contains(pt) else { return false }
-            // Only activate long-press when touching an app icon
-            return parent.hitTestAppId(pt) != nil
+            let globalPt = gestureRecognizer.location(in: window)
+            let refGlobal = refView.convert(refView.bounds, to: window)
+            return refGlobal.contains(globalPt)
         }
         
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === touchDown || otherGestureRecognizer === touchDown {
-                return true
-            }
-            return activeDragId == nil
+            return activeDragId == nil && pendingAppId == nil
         }
         
         private func disableScrollViews(in root: UIView) {
@@ -2475,23 +2411,43 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         }
         
         @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard let host = attachedHost, let refView = bridgeView else { return }
-            let pt = gesture.location(in: refView)
+            guard let host = attachedHost, let window = host.window else { return }
+            let globalPt = gesture.location(in: window)
             switch gesture.state {
             case .began:
-                if let uid = parent.hitTestAppId(pt) {
-                    let feedback = UIImpactFeedbackGenerator(style: .medium)
-                    feedback.impactOccurred()
-                    activeDragId = uid
-                    disableScrollViews(in: host)
-                    parent.onDragChanged(uid, pt)
+                startGlobalPoint = globalPt
+                pendingAppId = nil
+                activeDragId = nil
+                if let uid = parent.hitTestAppId(globalPt) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    pendingAppId = uid
+                } else {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    parent.onBlankLongPress(globalPt)
                 }
             case .changed:
                 if let uid = activeDragId {
-                    parent.onDragChanged(uid, pt)
+                    parent.onDragChanged(uid, globalPt)
+                } else if let uid = pendingAppId {
+                    if hypot(globalPt.x - startGlobalPoint.x, globalPt.y - startGlobalPoint.y) > 8 {
+                        activeDragId = uid
+                        pendingAppId = nil
+                        disableScrollViews(in: host)
+                        parent.onDragChanged(uid, globalPt)
+                    }
                 }
-            case .ended, .cancelled, .failed:
+            case .ended:
                 restoreScrollViews()
+                if activeDragId != nil {
+                    activeDragId = nil
+                    parent.onDragEnded()
+                } else if let uid = pendingAppId {
+                    pendingAppId = nil
+                    parent.onAppLongPressMenu(uid)
+                }
+            case .cancelled, .failed:
+                restoreScrollViews()
+                pendingAppId = nil
                 if activeDragId != nil {
                     activeDragId = nil
                     parent.onDragEnded()
