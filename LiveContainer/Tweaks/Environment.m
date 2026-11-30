@@ -5,7 +5,7 @@
 #include <string.h>
 
 static const char *const hiddenVariables[] = {
-    "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER", "LC_JITLESS_TEST_LOADED"
+    "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER", "LC_JITLESS_TEST_LOADED", "DYLD_INSERT_LIBRARIES"
 };
 static NSString *hostBundlePath;
 static char *(*originalGetenv)(const char *) = getenv;
@@ -20,11 +20,21 @@ static BOOL isHostCaller(const void *caller) {
     return !strncmp(path, prefix, strlen(prefix));
 }
 
+static BOOL isHiddenDyldVariable(const char *name, const char *val) {
+    if (!name || strncmp(name, "DYLD_", 5) != 0 || !val) return NO;
+    return strstr(val, "LiveContainer") != NULL || strstr(val, "TweakLoader") != NULL || strstr(val, "/Tweaks/") != NULL;
+}
+
 static char *hookGetenv(const char *name) {
+    if (!name) return originalGetenv(name);
     for (NSUInteger i = 0; i < sizeof(hiddenVariables) / sizeof(*hiddenVariables); i++) {
         if (!strcmp(name, hiddenVariables[i]) && !isHostCaller(__builtin_return_address(0))) return NULL;
     }
-    return originalGetenv(name);
+    char *val = originalGetenv(name);
+    if (val && !isHostCaller(__builtin_return_address(0)) && isHiddenDyldVariable(name, val)) {
+        return NULL;
+    }
+    return val;
 }
 
 static NSDictionary *hookEnvironment(id self, SEL selector) {
@@ -33,6 +43,13 @@ static NSDictionary *hookEnvironment(id self, SEL selector) {
     NSMutableDictionary *filtered = environment.mutableCopy;
     for (NSUInteger i = 0; i < sizeof(hiddenVariables) / sizeof(*hiddenVariables); i++) {
         [filtered removeObjectForKey:@(hiddenVariables[i])];
+    }
+    for (NSString *key in filtered.allKeys) {
+        NSString *val = filtered[key];
+        if ([key hasPrefix:@"DYLD_"] &&
+            ([val containsString:@"LiveContainer"] || [val containsString:@"TweakLoader"] || [val containsString:@"/Tweaks/"])) {
+            [filtered removeObjectForKey:key];
+        }
     }
     return filtered.copy;
 }

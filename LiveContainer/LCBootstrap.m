@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include "../litehook/src/litehook.h"
 #import "Tweaks/Tweaks.h"
+#import "Tweaks/DeviceSpoofing.h"
 #include <mach-o/ldsyms.h>
 
 extern char **environ;
@@ -299,6 +300,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
         return @"Unable to install LC keychain hooks for the guest extension.";
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
+    LCPluginPathRedirectInit(appPath ?: bundlePath);
     NSURLSCGuestHooksInit();
     GuestExtensionHooksInit();
 
@@ -640,6 +642,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             SecItemGuestHooksInit();
         }
         NSFMGuestHooksInit();
+        LCPluginPathRedirectInit(bundlePath);
         initDead10ccFix();
     }
     if(isLiveProcess) {
@@ -652,6 +655,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     BOOL hideLiveContainer = !isSideStore && [guestAppInfo[@"hideLiveContainer"] ?: @YES boolValue];
     EnvironmentGuestHooksInit(hideLiveContainer);
     DyldHooksInit(hideLiveContainer, hookDlopen, [guestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
+    if (hideLiveContainer) {
+        LCStealthHideInit();
+    }
     
     if(!isSideStore && [guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
         NSString* idForVendorStr = guestContainerInfo[@"spoofedIdentifierForVendor"];
@@ -661,6 +667,46 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
                 IDFVHookInit(idForVendorUUID);
             }
         }
+    }
+    
+    if(!isSideStore && [guestContainerInfo[@"deviceSpoofingEnabled"] boolValue]) {
+        LCDeviceSpoofingBeginConfiguration();
+        LCSetDeviceSpoofingEnabled(NO);
+        NSString *profileName = [guestContainerInfo[@"deviceSpoofProfile"] isKindOfClass:NSString.class]
+            ? guestContainerInfo[@"deviceSpoofProfile"]
+            : @"iPhone 16 Pro";
+        LCSetDeviceProfile(profileName.length > 0 ? profileName : @"iPhone 16 Pro");
+        if ([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
+            NSString *idfv = guestContainerInfo[@"spoofedIdentifierForVendor"];
+            if ([idfv isKindOfClass:NSString.class] && idfv.length > 0) {
+                LCSetSpoofedVendorID(idfv);
+            }
+        }
+        NSString *idfa = guestContainerInfo[@"deviceSpoofIDFA"];
+        if ([idfa isKindOfClass:NSString.class] && idfa.length > 0) {
+            LCSetSpoofedAdvertisingID(idfa);
+        } else {
+            LCSetSpoofedAdvertisingID(LCGenerateRandomUUID());
+        }
+        NSString *deviceName = guestContainerInfo[@"deviceSpoofDeviceName"];
+        if ([deviceName isKindOfClass:NSString.class] && deviceName.length > 0) {
+            LCSetSpoofedDeviceName(deviceName);
+        }
+        BOOL spoofExtras = guestContainerInfo[@"deviceSpoofFingerprintExtras"] ? [guestContainerInfo[@"deviceSpoofFingerprintExtras"] boolValue] : YES;
+        if (spoofExtras) {
+            LCRandomizeBattery();
+            LCRandomizeBrightness();
+            LCRandomizeUptime();
+            LCSetProximitySpoofingEnabled(YES);
+            LCSetOrientationSpoofingEnabled(YES);
+            LCSetGyroscopeSpoofingEnabled(YES);
+            LCSetCanvasFingerprintProtectionEnabled(YES);
+            LCSetUserAgentSpoofingEnabled(YES);
+            LCUpdateUserAgentForProfile();
+        }
+        LCDeviceSpoofingEndConfiguration();
+        LCSetDeviceSpoofingEnabled(YES);
+        DeviceSpoofingGuestHooksInit();
     }
     
     bool is32bit = [guestAppInfo[@"is32bit"] boolValue];

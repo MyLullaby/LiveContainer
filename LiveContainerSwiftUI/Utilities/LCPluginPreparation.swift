@@ -25,11 +25,52 @@ struct LCPluginPreparation {
 
     private static let stateDirectory = ".LCPluginPreparation"
     private static let manifestName = "LCPluginManifest.plist"
+    private static let pathRedirectsName = "LCPluginPathRedirects.plist"
+    private static let substrateAliases: Set<String> = [
+        "CydiaSubstrate",
+        "libsubstrate.dylib",
+        "libsubstitute.dylib",
+        "libhooker.dylib",
+        "libellekit.dylib"
+    ]
 
     static func manifest(in bundle: URL) throws -> Manifest? {
         let url = bundle.appendingPathComponent(manifestName)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: url))
+    }
+
+    private static func loadPathRedirects(in bundle: URL) -> [String: String] {
+        let url = bundle.appendingPathComponent(pathRedirectsName)
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String] else {
+            return [:]
+        }
+        return dict
+    }
+
+    private static func redirectsForItem(_ item: URL, destinationRelative: String, archiveRoot: URL?) -> [String: String] {
+        let ext = item.pathExtension.lowercased()
+        guard ext == "bundle" || ext == "framework" else { return [:] }
+        var map: [String: String] = [:]
+        if let archiveRoot {
+            var rel = relativePath(from: archiveRoot, to: item)
+            while rel.hasPrefix("./") { rel.removeFirst(2) }
+            while rel.hasPrefix("/") { rel.removeFirst() }
+            if rel.hasPrefix("private/") { rel.removeFirst("private/".count) }
+            if rel.hasPrefix("var/jb/") { rel.removeFirst("var/jb/".count) }
+            if rel.contains("/"), !rel.hasPrefix("..") {
+                map["/" + rel] = destinationRelative
+                map["/var/jb/" + rel] = destinationRelative
+            }
+        }
+        let infoURL = item.appendingPathComponent("Info.plist")
+        if let data = try? Data(contentsOf: infoURL),
+           let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let bundleID = info["CFBundleIdentifier"] as? String, !bundleID.isEmpty {
+            map["id:" + bundleID] = destinationRelative
+        }
+        return map
     }
 
     // Modify a disposable copy; only publish it after signing succeeds.
@@ -41,12 +82,16 @@ struct LCPluginPreparation {
         let tweakLoaderName = LCPluginMachO.tweakLoaderName
         var options = requestedOptions ?? previous?.options ?? Options()
         var items: [(url: URL, path: String)] = []
+        var pathRedirects = loadPathRedirects(in: bundle)
+        var newRedirects: [String: String] = [:]
         if let oldApp {
             let oldBundle = URL(fileURLWithPath: oldApp.bundlePath()).resolvingSymlinksInPath()
             let oldManifest = try manifest(in: oldBundle)
+            let oldRedirects = loadPathRedirects(in: oldBundle)
             if requestedOptions == nil, let oldManifest {
                 options = oldManifest.options ?? Options(loadPath: .loader, weak: false)
             }
+            var inheritedPaths = Set<String>()
             for path in oldManifest?.injectedFiles ?? [] {
                 if (path as NSString).lastPathComponent == tweakLoaderName { continue }
                 let file = try contained(path, in: oldBundle)
@@ -61,6 +106,10 @@ struct LCPluginPreparation {
                     throw LCPluginError("旧应用的插件或资源缺失：\(path)，已停止覆盖安装。")
                 }
                 items.append((file, path))
+                inheritedPaths.insert(path)
+            }
+            for (key, target) in oldRedirects where inheritedPaths.contains(target) {
+                newRedirects[key] = target
             }
         }
         guard !app.is32bit else { throw LCPluginError("直接注入插件暂不支持 32 位 Guest。") }
@@ -77,7 +126,7 @@ struct LCPluginPreparation {
                       !paths.contains(where: { image.id == $0 || image.id.hasPrefix($0 + "/") }) else { return false }
                 // Preserve the runtime when a remaining image cannot be inspected safely.
                 guard let dependencies = try? LCPluginMachO(url: contained(image.id, in: bundle)).dependencies else { return true }
-                return dependencies.contains { ["CydiaSubstrate", "libsubstrate.dylib"].contains(($0 as NSString).lastPathComponent) }
+                return dependencies.contains { substrateAliases.contains(($0 as NSString).lastPathComponent) }
             }
             if !runtimeIsNeeded { removalPaths.append(compatibilityRuntime) }
         }
@@ -91,7 +140,8 @@ struct LCPluginPreparation {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             let package = workspace.appendingPathComponent(String(index))
-            if ["dylib", "framework", "bundle"].contains(url.pathExtension.lowercased()) {
+            let isArchive = !["dylib", "framework", "bundle"].contains(url.pathExtension.lowercased())
+            if !isArchive {
                 try fm.createDirectory(at: package, withIntermediateDirectories: true)
                 try fm.copyItem(at: url, to: package.appendingPathComponent(url.lastPathComponent))
             } else { try LCUtils.extractPluginArchive(url.path, toPath: package.path) }
@@ -102,6 +152,9 @@ struct LCPluginPreparation {
                 let atRoot = ext == "bundle" || (ext == "dylib" && options.installAtRoot)
                 let path = (atRoot ? "" : "Frameworks/") + item.lastPathComponent
                 items.append((item, path))
+                for (key, target) in redirectsForItem(item, destinationRelative: path, archiveRoot: isArchive ? package : nil) {
+                    newRedirects[key] = target
+                }
                 if ext == "dylib" {
                     let otherPath = (atRoot ? "Frameworks/" : "") + item.lastPathComponent
                     if previous?.injectedFiles.contains(otherPath) == true { removalPaths.append(otherPath) }
@@ -187,7 +240,7 @@ struct LCPluginPreparation {
                 if !injectedFiles.contains(relative) { injectedFiles.append(relative) }
                 if item.pathExtension.lowercased() != "bundle" { binaries.append(try binaryURL(destination)) }
             }
-            let aliases: Set<String> = ["CydiaSubstrate", "libsubstrate.dylib"]
+            let aliases = substrateAliases
             let needsRuntime = try binaries.contains { binary in
                 try LCPluginMachO(url: binary).dependencies.contains { aliases.contains(($0 as NSString).lastPathComponent) }
             }
@@ -258,6 +311,25 @@ struct LCPluginPreparation {
             let manifest = Manifest(revision: 4, executable: executable,
                                     injectedFiles: injectedFiles.sorted(), images: images, options: options)
             try PropertyListEncoder().encode(manifest).write(to: staged.appendingPathComponent(manifestName), options: .atomic)
+            if !removalPaths.isEmpty {
+                pathRedirects = pathRedirects.filter { _, target in
+                    !removalPaths.contains { target == $0 || target.hasPrefix($0 + "/") }
+                }
+            }
+            for (key, target) in newRedirects {
+                pathRedirects[key] = target
+            }
+            pathRedirects = pathRedirects.filter { _, target in
+                guard let resolved = try? contained(target, in: staged) else { return false }
+                return fm.fileExists(atPath: resolved.path)
+            }
+            let redirectsURL = staged.appendingPathComponent(pathRedirectsName)
+            if pathRedirects.isEmpty {
+                if fm.fileExists(atPath: redirectsURL.path) { try fm.removeItem(at: redirectsURL) }
+            } else {
+                let data = try PropertyListSerialization.data(fromPropertyList: pathRedirects, format: .binary, options: 0)
+                try data.write(to: redirectsURL, options: .atomic)
+            }
             if migrateTweakLoader {
                 guard let stagedInfo = LCAppInfo(bundlePath: staged.path) else { throw LCPluginError("无法保存插件迁移设置。") }
                 stagedInfo.dontInjectTweakLoader = true

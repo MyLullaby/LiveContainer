@@ -490,6 +490,7 @@ struct LCSourcesView: View {
     @ObservedObject public var searchContext: SearchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
     @State private var isManagingSources = false
+    @State private var isShowingUpdates = false
     
     @EnvironmentObject private var sharedModel : SharedModel
     
@@ -555,6 +556,18 @@ struct LCSourcesView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isShowingUpdates = true
+                    } label: {
+                        let count = availableUpdateCount
+                        if count > 0 {
+                            Label("\(count)", systemImage: "arrow.down.circle.fill")
+                        } else {
+                            Label("更新", systemImage: "arrow.down.circle")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("lc.sources.addSource".loc, systemImage: "plus") {
                         isManagingSources = true
                     }
@@ -609,6 +622,17 @@ struct LCSourcesView: View {
                     }
                 )
             }
+        }
+        .sheet(isPresented: $isShowingUpdates) {
+            LCSourcesUpdatesSheet(
+                catalogIndex: currentCatalogIndex,
+                installedApps: sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : []),
+                isPresented: $isShowingUpdates,
+                onInstallURL: { url in
+                    isShowingUpdates = false
+                    install(downloadURL: url)
+                }
+            )
         }
         .searchable(text: $searchContext.query, placement: .navigationBarDrawer(displayMode: .always))
 
@@ -686,20 +710,56 @@ struct LCSourcesView: View {
         return true
     }
     
+    private var currentCatalogIndex: AltStoreCatalogIndex {
+        let snapshots = viewModel.sources.compactMap { item -> AltStoreCatalogSourceSnapshot? in
+            guard let source = item.source else { return nil }
+            return AltStoreCatalogSourceSnapshot(
+                url: item.url,
+                displayName: item.displayName,
+                iconURL: source.iconURL,
+                source: source
+            )
+        }
+        return AltStoreCatalogIndex.build(from: snapshots)
+    }
+    
+    private var availableUpdateCount: Int {
+        let index = currentCatalogIndex
+        let apps = sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : [])
+        var count = 0
+        for app in apps {
+            guard let bundleId = app.appInfo.bundleIdentifier(), !bundleId.isEmpty else { continue }
+            let groups = index.versionGroups(
+                forBundleId: bundleId,
+                installedVersion: app.appInfo.version(),
+                installedBuild: app.appInfo.info()?["CFBundleVersion"] as? String,
+                preferredSourceURL: nil,
+                ignoredUpdateKey: nil
+            )
+            if groups.contains(where: { $0.relation == .update }) {
+                count += 1
+            }
+        }
+        return count
+    }
+    
     @MainActor
     private func install(app: AltStoreSourceApp) {
         guard let downloadURL = app.latestVersion?.downloadURL else {
             errorMessage = "lc.sources.error.missingDownload".loc
             return
         }
+        install(downloadURL: downloadURL)
+    }
+    
+    @MainActor
+    private func install(downloadURL: URL) {
         withAnimation {
             DataManager.shared.model.selectedTab = .apps
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": downloadURL])
         }
-
-
     }
     
     private func toggleExpansion(for id: URL) {
@@ -1085,5 +1145,158 @@ private struct SourceIconView: View {
         Image("DefaultIcon")
             .resizable()
             .scaledToFill()
+    }
+}
+
+private struct LCSourcesUpdatesSheet: View {
+    let catalogIndex: AltStoreCatalogIndex
+    let installedApps: [LCAppModel]
+    @Binding var isPresented: Bool
+    let onInstallURL: (URL) -> Void
+    
+    private struct MatchedAppEntry: Identifiable {
+        let id: String
+        let app: LCAppModel
+        let installedDisplayVersion: String
+        let groups: [LCAppVersionGroup]
+        let latestUpdate: LCAppVersionGroup?
+    }
+    
+    private var matchedEntries: [MatchedAppEntry] {
+        installedApps.compactMap { app in
+            guard let bundleId = app.appInfo.bundleIdentifier(), !bundleId.isEmpty else { return nil }
+            let installedVersion = app.appInfo.version() ?? ""
+            let installedBuild = app.appInfo.info()?["CFBundleVersion"] as? String
+            let groups = catalogIndex.versionGroups(
+                forBundleId: bundleId,
+                installedVersion: installedVersion,
+                installedBuild: installedBuild,
+                preferredSourceURL: nil,
+                ignoredUpdateKey: nil
+            )
+            guard !groups.isEmpty else { return nil }
+            let displayInstalled = LCVersionComparator.formatDisplayVersion(version: installedVersion, build: installedBuild)
+            let latestUpdate = groups.first(where: { $0.relation == .update })
+            return MatchedAppEntry(
+                id: app.appInfo.relativeBundlePath ?? bundleId,
+                app: app,
+                installedDisplayVersion: displayInstalled,
+                groups: groups,
+                latestUpdate: latestUpdate
+            )
+        }
+    }
+    
+    private var updatableEntries: [MatchedAppEntry] {
+        matchedEntries.filter { $0.latestUpdate != nil }
+    }
+    
+    var body: some View {
+        NavigationView {
+            List {
+                if !updatableEntries.isEmpty {
+                    Section("可更新 (\(updatableEntries.count))") {
+                        ForEach(updatableEntries) { entry in
+                            if let update = entry.latestUpdate {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.app.preferredDisplayName)
+                                            .font(.headline)
+                                        Text("当前 \(entry.installedDisplayVersion) → \(update.displayVersion)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(update.primaryOffer.sourceName)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer()
+                                    Button("更新") {
+                                        onInstallURL(update.primaryOffer.downloadURL)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+                
+                if matchedEntries.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.secondary)
+                        Text("源中未匹配到已安装应用")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+                    .listRowBackground(Color.clear)
+                } else {
+                    Section("版本历史与降级") {
+                        ForEach(matchedEntries) { entry in
+                            DisclosureGroup {
+                                ForEach(entry.groups) { group in
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(group.displayVersion)
+                                                    .font(.subheadline.weight(.medium))
+                                                if group.relation == .installed {
+                                                    Text("当前")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.secondary.opacity(0.18), in: Capsule())
+                                                } else if group.relation == .update {
+                                                    Text("新版")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.accentColor, in: Capsule())
+                                                }
+                                            }
+                                            Text(group.primaryOffer.sourceName)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if group.relation != .installed {
+                                            Button(group.relation == .downgrade ? "降级" : "安装") {
+                                                onInstallURL(group.primaryOffer.downloadURL)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.app.preferredDisplayName)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text("当前 \(entry.installedDisplayVersion) · 共 \(entry.groups.count) 个版本")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("应用更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("lc.common.done".loc) {
+                        isPresented = false
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
     }
 }

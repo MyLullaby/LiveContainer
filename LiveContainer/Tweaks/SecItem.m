@@ -25,6 +25,24 @@ SecKeyRef (*orig_SecKeyCreateWithData)(CFDataRef keyData, CFDictionaryRef parame
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 OSStatus (*orig_SecKeyGeneratePair)(CFDictionaryRef query, SecKeyRef *publicKey, SecKeyRef *privateKey) = SecKeyGeneratePair;
 #pragma clang diagnostic pop
+
+// Resolve the true Security.framework exports directly via dlsym so third-party
+// tweaks that also globally rebind SecItem* cannot form a mutual recursion loop.
+static void LCResolveRealSecurityFunctions(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOLOAD);
+        if (!security) return;
+        void *sym = NULL;
+        if ((sym = dlsym(security, "SecItemAdd"))) orig_SecItemAdd = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))sym;
+        if ((sym = dlsym(security, "SecItemCopyMatching"))) orig_SecItemCopyMatching = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))sym;
+        if ((sym = dlsym(security, "SecItemUpdate"))) orig_SecItemUpdate = (OSStatus (*)(CFDictionaryRef, CFDictionaryRef))sym;
+        if ((sym = dlsym(security, "SecItemDelete"))) orig_SecItemDelete = (OSStatus (*)(CFDictionaryRef))sym;
+        if ((sym = dlsym(security, "SecKeyCreateRandomKey"))) orig_SecKeyCreateRandomKey = (SecKeyRef (*)(CFDictionaryRef, CFErrorRef *))sym;
+        if ((sym = dlsym(security, "SecKeyCreateWithData"))) orig_SecKeyCreateWithData = (SecKeyRef (*)(CFDataRef, CFDictionaryRef, CFErrorRef *))sym;
+        if ((sym = dlsym(security, "SecKeyGeneratePair"))) orig_SecKeyGeneratePair = (OSStatus (*)(CFDictionaryRef, SecKeyRef *, SecKeyRef *))sym;
+    });
+}
 NSString* accessGroup = nil;
 NSString* containerId = nil;
 
@@ -175,6 +193,7 @@ BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, N
         };
     }
 
+    LCResolveRealSecurityFunctions();
     // Only redirect imports from the guest bundle, not LC or OS frameworks.
     uint32_t before = gRebindCount;
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, LCManagedAdd, LCManagedKeychainGuestImage);
@@ -285,6 +304,7 @@ OSStatus new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey
 }
 
 void SecItemGuestHooksInit(void)  {
+    LCResolveRealSecurityFunctions();
 
     containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
     NSDictionary* infoDict = [NSUserDefaults guestContainerInfo];

@@ -20,6 +20,23 @@ class LCContainer : ObservableObject, Hashable {
     
     @Published var isolateAppGroup : Bool
 
+    static let availableDeviceProfiles: [String] = [
+        "iPhone 17 Pro Max",
+        "iPhone 17 Pro",
+        "iPhone 17",
+        "iPhone 17 Air",
+        "iPhone 16 Pro Max",
+        "iPhone 16 Pro",
+        "iPhone 16",
+        "iPhone 16e",
+        "iPhone 15 Pro Max",
+        "iPhone 15 Pro",
+        "iPhone 14 Pro Max",
+        "iPhone 14 Pro",
+        "iPhone 13 Pro Max",
+        "iPhone 13 Pro"
+    ]
+
     @Published var spoofIdentifierForVendor : Bool {
         didSet {
             if spoofIdentifierForVendor && spoofedIdentifier == nil {
@@ -28,6 +45,17 @@ class LCContainer : ObservableObject, Hashable {
         }
     }
     public var spoofedIdentifier: String?
+    @Published var deviceSpoofingEnabled: Bool = false {
+        didSet {
+            if deviceSpoofingEnabled && deviceSpoofIDFA.isEmpty {
+                deviceSpoofIDFA = UUID().uuidString
+            }
+        }
+    }
+    @Published var deviceSpoofProfile: String = "iPhone 16 Pro"
+    @Published var deviceSpoofIDFA: String = ""
+    @Published var deviceSpoofDeviceName: String = ""
+    @Published var deviceSpoofFingerprintExtras: Bool = true
     private var infoDict : [String:Any]?
     public var containerURL : URL {
         if let resolvedContainerURL {
@@ -166,6 +194,21 @@ class LCContainer : ObservableObject, Hashable {
             spoofedIdentifier = nil
             spoofIdentifierForVendor = plistInfo["spoofIdentifierForVendor"] as? Bool ?? false
         }
+        deviceSpoofingEnabled = plistInfo["deviceSpoofingEnabled"] as? Bool ?? false
+        if let profile = plistInfo["deviceSpoofProfile"] as? String, !profile.isEmpty {
+            deviceSpoofProfile = profile
+        } else {
+            deviceSpoofProfile = "iPhone 16 Pro"
+        }
+        if let idfa = plistInfo["deviceSpoofIDFA"] as? String, !idfa.isEmpty {
+            deviceSpoofIDFA = idfa
+        } else if deviceSpoofingEnabled {
+            deviceSpoofIDFA = UUID().uuidString
+        } else {
+            deviceSpoofIDFA = ""
+        }
+        deviceSpoofDeviceName = plistInfo["deviceSpoofDeviceName"] as? String ?? ""
+        deviceSpoofFingerprintExtras = plistInfo["deviceSpoofFingerprintExtras"] as? Bool ?? true
     }
     
     func applyLegacyHostIDFVIfNeeded() {
@@ -196,7 +239,12 @@ class LCContainer : ObservableObject, Hashable {
             "name" : name,
             "keychainGroupId" : keychainGroupId,
             "isolateAppGroup" : isolateAppGroup,
-            "spoofIdentifierForVendor": spoofIdentifierForVendor
+            "spoofIdentifierForVendor": spoofIdentifierForVendor,
+            "deviceSpoofingEnabled": deviceSpoofingEnabled,
+            "deviceSpoofProfile": deviceSpoofProfile,
+            "deviceSpoofIDFA": deviceSpoofIDFA,
+            "deviceSpoofDeviceName": deviceSpoofDeviceName,
+            "deviceSpoofFingerprintExtras": deviceSpoofFingerprintExtras
         ]
         if let spoofedIdentifier {
             infoDict!["spoofedIdentifierForVendor"] = spoofedIdentifier

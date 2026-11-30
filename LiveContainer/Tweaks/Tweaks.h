@@ -21,8 +21,13 @@ void NSFMGuestExtensionHooksInit(NSString *parentContainerPath);
 void NSURLSCGuestHooksInit(void);
 void initDead10ccFix(void);
 void IDFVHookInit(NSUUID* uuid);
+void LCStealthRegisterInternalRanges(void);
+void LCStealthHideInit(void);
+bool LCStealthIsHiddenPath(const char *path);
+bool LCStealthIsInternalAddress(const void *addr);
 void NSExtensionGuestHooksInit(NSURL *appURL, NSURL *containerURL);
 void GuestExtensionHooksInit(void);
+void LCPluginPathRedirectInit(NSString *appBundlePath);
 
 @interface NSBundle(LiveContainer)
 - (instancetype)initWithPathForMainBundle:(NSString *)path;
@@ -30,6 +35,10 @@ void GuestExtensionHooksInit(void);
 
 
 extern uint32_t appMainImageIndex;
+extern const char *lcMainBundlePath;
+extern uint32_t (*orig_dyld_image_count)(void);
+extern const struct mach_header* (*orig_dyld_get_image_header)(uint32_t image_index);
+extern const char* (*orig_dyld_get_image_name)(uint32_t image_index);
 extern void* appExecutableHandle;
 extern bool tweakLoaderLoaded;
 void* getGuestAppHeader(void);

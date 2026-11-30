@@ -126,6 +126,53 @@ struct LCContainerView : View {
                         }
                     }
                 }
+                
+                Section {
+                    Toggle("设备指纹伪装", isOn: $container.deviceSpoofingEnabled)
+                        .onChange(of: container.deviceSpoofingEnabled) { _ in
+                            saveContainer()
+                        }
+                    if container.deviceSpoofingEnabled {
+                        Picker("伪装机型", selection: $container.deviceSpoofProfile) {
+                            ForEach(LCContainer.availableDeviceProfiles, id: \.self) { profile in
+                                Text(profile).tag(profile)
+                            }
+                        }
+                        .onChange(of: container.deviceSpoofProfile) { _ in
+                            saveContainer()
+                        }
+                        HStack {
+                            Text("设备名称")
+                            TextField("自动跟随机型", text: $container.deviceSpoofDeviceName)
+                                .multilineTextAlignment(.trailing)
+                                .onSubmit {
+                                    saveContainer()
+                                }
+                        }
+                        HStack {
+                            Text("IDFA")
+                            Spacer()
+                            Text(container.deviceSpoofIDFA.isEmpty ? "自动" : container.deviceSpoofIDFA)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button {
+                                container.deviceSpoofIDFA = UUID().uuidString
+                                saveContainer()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        Toggle("伪装电量 / 传感器 / WebView 指纹", isOn: $container.deviceSpoofFingerprintExtras)
+                            .onChange(of: container.deviceSpoofFingerprintExtras) { _ in
+                                saveContainer()
+                            }
+                    }
+                } footer: {
+                    Text("按当前容器独立伪装机型、硬件参数、系统版本、IDFA 及运行指纹，配合随机 IDFV 与独立模拟钥匙串实现多账号防关联隔离。")
+                }
 
                 Section {
                     if inUse {
