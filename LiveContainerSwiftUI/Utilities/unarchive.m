@@ -74,7 +74,8 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
     archive_write_disk_set_standard_lookup(ext);
 
     int extractError = 0;
-    NSString *standardExtractionPath = [extractionPath stringByStandardizingPath];
+    NSURL *baseExtractionURL = [NSURL fileURLWithPath:extractionPath isDirectory:YES].standardizedURL;
+    NSString *standardExtractionPath = baseExtractionURL.path;
     NSString *standardExtractionPrefix = [standardExtractionPath hasSuffix:@"/"]
         ? standardExtractionPath
         : [standardExtractionPath stringByAppendingString:@"/"];
@@ -95,10 +96,18 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         }
         NSString* currentFile = [NSString stringWithUTF8String:entryPathC];
         if (!currentFile) {
+            currentFile = [NSFileManager.defaultManager stringWithFileSystemRepresentation:entryPathC length:strlen(entryPathC)];
+        }
+        if (!currentFile) {
             continue;
         }
-        NSString* fullOutputPath = [[extractionPath stringByAppendingPathComponent:currentFile] stringByStandardizingPath];
-        if (![fullOutputPath isEqualToString:standardExtractionPath] && ![fullOutputPath hasPrefix:standardExtractionPrefix]) {
+        if ([currentFile hasPrefix:@"/"]) {
+            fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
+            extractError = 1;
+            break;
+        }
+        NSString* fullOutputPath = [baseExtractionURL URLByAppendingPathComponent:currentFile].standardizedURL.path;
+        if (!fullOutputPath || (![fullOutputPath isEqualToString:standardExtractionPath] && ![fullOutputPath hasPrefix:standardExtractionPrefix])) {
             fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
             extractError = 1;
             break;
@@ -108,7 +117,7 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         r = archive_write_header(ext, entry);
         if (r < ARCHIVE_OK) {
             fprintf(stderr, "%s\n", archive_error_string(ext));
-            if (r < ARCHIVE_WARN) {
+            if (r == ARCHIVE_FATAL) {
                 extractError = 1;
                 break;
             }
@@ -124,7 +133,7 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         r = archive_write_finish_entry(ext);
         if (r < ARCHIVE_OK)
             fprintf(stderr, "%s\n", archive_error_string(ext));
-        if (r < ARCHIVE_WARN) {
+        if (r == ARCHIVE_FATAL) {
             extractError = 1;
             break;
         }
@@ -145,6 +154,11 @@ static BOOL extractPluginData(struct archive *reader, NSString *destination, BOO
     NSUInteger count = 0;
     BOOL foundPayload = NO;
     int status;
+    NSURL *baseDestinationURL = [NSURL fileURLWithPath:destination isDirectory:YES].standardizedURL;
+    NSString *standardDestination = baseDestinationURL.path;
+    NSString *standardDestinationPrefix = [standardDestination hasSuffix:@"/"]
+        ? standardDestination
+        : [standardDestination stringByAppendingString:@"/"];
     while ((status = archive_read_next_header(reader, &entry)) == ARCHIVE_OK) {
         const char *raw = archive_entry_pathname(entry);
         NSString *name = raw ? [NSString stringWithUTF8String:raw] : nil;
@@ -176,9 +190,9 @@ static BOOL extractPluginData(struct archive *reader, NSString *destination, BOO
         mode_t type = archive_entry_filetype(entry);
         if (archive_entry_symlink(entry) || archive_entry_hardlink(entry)) continue;
         if (type != AE_IFREG && type != AE_IFDIR) continue;
-        NSString *path = [destination stringByAppendingPathComponent:name].stringByStandardizingPath;
-        if ([name hasPrefix:@"/"] || ![path hasPrefix:[destination stringByAppendingString:@"/"]]) {
-            if ([path isEqualToString:destination] && type == AE_IFDIR) continue;
+        NSString *path = [baseDestinationURL URLByAppendingPathComponent:name].standardizedURL.path;
+        if ([name hasPrefix:@"/"] || !path || ![path hasPrefix:standardDestinationPrefix]) {
+            if ([path isEqualToString:standardDestination] && type == AE_IFDIR) continue;
             break;
         }
         NSFileManager *fm = NSFileManager.defaultManager;

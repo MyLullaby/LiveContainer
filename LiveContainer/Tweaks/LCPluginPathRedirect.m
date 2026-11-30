@@ -163,7 +163,8 @@ void LCPluginPathRedirectInit(NSString *appBundlePath) {
             return;
         }
 
-        NSString *resolvedRoot = appBundlePath.stringByStandardizingPath;
+        NSURL *rootURL = [NSURL fileURLWithPath:appBundlePath isDirectory:YES].standardizedURL;
+        NSString *resolvedRoot = rootURL.path;
         NSString *resolvedRootSlash = [resolvedRoot hasSuffix:@"/"] ? resolvedRoot : [resolvedRoot stringByAppendingString:@"/"];
         NSFileManager *fm = NSFileManager.defaultManager;
 
@@ -177,8 +178,8 @@ void LCPluginPathRedirectInit(NSString *appBundlePath) {
             NSString *relTarget = (NSString *)rawVal;
             if (!relTarget.length || [relTarget hasPrefix:@"/"]) continue;
 
-            NSString *targetPath = [resolvedRoot stringByAppendingPathComponent:relTarget].stringByStandardizingPath;
-            if (![targetPath hasPrefix:resolvedRootSlash] || ![fm fileExistsAtPath:targetPath]) {
+            NSString *targetPath = [rootURL URLByAppendingPathComponent:relTarget].standardizedURL.path;
+            if (!targetPath || ![targetPath hasPrefix:resolvedRootSlash] || ![fm fileExistsAtPath:targetPath]) {
                 continue;
             }
 

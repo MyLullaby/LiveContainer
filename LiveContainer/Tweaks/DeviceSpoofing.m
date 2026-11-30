@@ -57,6 +57,7 @@ typedef uint32_t IOOptionBits;
 #endif
 
 #import "fishhook/fishhook.h"
+#import "Tweaks.h"
 
 #pragma mark - Profiles
 
@@ -784,37 +785,40 @@ static NSSet<NSString *> *LCBundleDeclaredURLSchemes(void) {
     return schemes ?: [NSSet set];
 }
 
-static BOOL LCIsAllowedCanOpenURLScheme(NSString *scheme) {
-    if (![scheme isKindOfClass:[NSString class]] || scheme.length == 0) return YES;
+static BOOL LCIsBlockedProbeURLScheme(NSString *scheme) {
+    if (![scheme isKindOfClass:[NSString class]] || scheme.length == 0) return NO;
     NSString *lower = scheme.lowercaseString;
 
     if ([LCBundleDeclaredURLSchemes() containsObject:lower]) {
-        return YES;
+        return NO;
     }
 
-    static NSSet<NSString *> *allowed = nil;
+    static NSSet<NSString *> *blocked = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        allowed = [NSSet setWithArray:@[
-            @"http",
-            @"https",
-            @"mailto",
-            @"tel",
-            @"telprompt",
-            @"sms",
-            @"facetime",
-            @"facetime-audio",
-            @"maps",
-            @"itms-apps",
-            @"itms-services",
-            @"app-settings",
-            @"file",
-            @"data",
-            @"about",
+        blocked = [NSSet setWithArray:@[
+            @"cydia",
+            @"sileo",
+            @"zbra",
+            @"zebra",
+            @"filza",
+            @"undecimus",
+            @"activator",
+            @"ssh",
+            @"altstore",
+            @"sidestore",
+            @"trollstore",
+            @"scarlet",
+            @"esign",
+            @"gbox",
+            @"livecontainer",
+            @"livecontainer2",
+            @"livecontainer3",
+            @"liveprocess",
         ]];
     });
-    if ([allowed containsObject:lower]) return YES;
-    if ([lower hasPrefix:@"x-apple-"] || [lower hasPrefix:@"com.apple."]) return YES;
+    if ([blocked containsObject:lower]) return YES;
+    if ([lower hasPrefix:@"livecontainer"]) return YES;
     return NO;
 }
 
@@ -823,7 +827,7 @@ static BOOL LCShouldBlockURLScheme(NSURL *url) {
     if (![url isKindOfClass:[NSURL class]]) return NO;
     NSString *scheme = url.scheme;
     if (scheme.length == 0) return NO;
-    return !LCIsAllowedCanOpenURLScheme(scheme);
+    return LCIsBlockedProbeURLScheme(scheme);
 }
 
 static BOOL LCParseMACAddress(NSString *addressString, uint8_t outBytes[6]) {
@@ -4607,7 +4611,7 @@ static CGRect hook_UIStatusBarManager_statusBarFrame(id self, SEL _cmd) {
 }
 
 static BOOL hook_UIApplication_canOpenURL(id self, SEL _cmd, NSURL *url) {
-    if (LCShouldBlockURLScheme(url)) {
+    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && LCShouldBlockURLScheme(url)) {
         return NO;
     }
     if (orig_UIApplication_canOpenURL) return orig_UIApplication_canOpenURL(self, _cmd, url);
