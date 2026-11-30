@@ -2379,7 +2379,10 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             fatalError("init(coder:) has not been implemented")
         }
         
+        private var lastLaidOutBounds: CGRect = .zero
+        
         func updateIconSize(_ newSize: CGFloat) {
+            guard abs(iconSize - newSize) > 0.01 else { return }
             iconSize = newSize
             let cornerRadius = springBoardIconCornerRadius(for: newSize)
             iconClipView.layer.cornerRadius = cornerRadius
@@ -2388,8 +2391,8 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         
         override func layoutSubviews() {
             super.layoutSubviews()
-            let savedTransform = shadowContainerView.transform
-            shadowContainerView.transform = .identity
+            guard bounds != lastLaidOutBounds else { return }
+            lastLaidOutBounds = bounds
             shadowContainerView.frame = bounds
             iconClipView.frame = shadowContainerView.bounds
             iconImageView.frame = iconClipView.bounds
@@ -2397,24 +2400,27 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             let cornerRadius = springBoardIconCornerRadius(for: min(bounds.width, bounds.height))
             iconClipView.layer.cornerRadius = cornerRadius
             shadowContainerView.layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
-            shadowContainerView.transform = savedTransform
         }
         
         func setPressed(_ pressed: Bool, animated: Bool = true) {
+            let targetAlpha: CGFloat = pressed ? 0.24 : 0.0
             let apply = {
-                self.shadowContainerView.transform = pressed ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
-                self.pressDimView.alpha = pressed ? 0.28 : 0.0
+                self.pressDimView.alpha = targetAlpha
             }
             if animated {
-                UIView.animate(withDuration: pressed ? 0.07 : 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut], animations: apply)
+                UIView.animate(withDuration: pressed ? 0.06 : 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut], animations: apply)
             } else {
                 UIView.performWithoutAnimation(apply)
             }
         }
         
-        func cancelPressImmediately() {
+        func setRestingShadowVisible(_ visible: Bool) {
+            shadowContainerView.layer.shadowOpacity = visible ? 0.22 : 0.0
+        }
+        
+        func cancelPress(animated: Bool = true) {
             isPressTracking = false
-            setPressed(false, animated: false)
+            setPressed(false, animated: animated)
         }
         
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -2479,15 +2485,26 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
             hostView?.isInteractionActive = true
-            hostView?.cancelPressImmediately()
+            hostView?.cancelPress(animated: true)
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 self?.parent.makeMenu()
             }
         }
         
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction, previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
-            hostView?.cancelPressImmediately()
             return makeTargetedPreview()
+        }
+        
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+            if let animator {
+                animator.addAnimations { [weak self] in
+                    self?.hostView?.pressDimView.alpha = 0
+                    self?.hostView?.setRestingShadowVisible(false)
+                }
+            } else {
+                hostView?.pressDimView.alpha = 0
+                hostView?.setRestingShadowVisible(false)
+            }
         }
         
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction, previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
@@ -2495,7 +2512,18 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         }
         
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
-            hostView?.isInteractionActive = false
+            if let animator {
+                animator.addAnimations { [weak self] in
+                    self?.hostView?.setRestingShadowVisible(true)
+                }
+                animator.addCompletion { [weak self] in
+                    self?.hostView?.isInteractionActive = false
+                    self?.hostView?.setRestingShadowVisible(true)
+                }
+            } else {
+                hostView?.isInteractionActive = false
+                hostView?.setRestingShadowVisible(true)
+            }
         }
         
         // MARK: - UIDragInteractionDelegate (native drag handoff directly from long-press or open context menu)
@@ -2503,7 +2531,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession) -> [UIDragItem] {
             guard !parent.uid.isEmpty else { return [] }
             hostView?.isInteractionActive = true
-            hostView?.cancelPressImmediately()
+            hostView?.cancelPress(animated: true)
             let item = UIDragItem(itemProvider: NSItemProvider())
             item.localObject = parent.uid
             return [item]
@@ -2511,7 +2539,6 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         
         func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: any UIDragSession) -> UITargetedDragPreview? {
             guard let view = hostView, view.iconClipView.window != nil else { return nil }
-            view.cancelPressImmediately()
             let params = UIDragPreviewParameters()
             params.backgroundColor = .clear
             let cornerRadius = springBoardIconCornerRadius(for: min(view.iconClipView.bounds.width, view.iconClipView.bounds.height))
@@ -2521,11 +2548,13 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         
         func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: any UIDragSession) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            hostView?.setRestingShadowVisible(false)
             parent.onDragBegan(parent.uid)
         }
         
         func dragInteraction(_ interaction: UIDragInteraction, session: any UIDragSession, didEndWith operation: UIDropOperation) {
             hostView?.isInteractionActive = false
+            hostView?.setRestingShadowVisible(true)
             parent.onDragEnded()
         }
         
