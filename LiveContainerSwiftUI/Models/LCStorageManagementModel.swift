@@ -133,14 +133,13 @@ final class LCStorageManagementModel: ObservableObject {
         let temporaryFilesSize = sizesByCategory[.temporaryFiles] ?? 0
         let appGroupSize = sizesByCategory[.appGroup] ?? 0
         let tweaksSize = sizesByCategory[.tweaks] ?? 0
-        let knownRootsSize = try await calculateCombinedSize(of: knownRoots)
         var librarySize: Int64 = 0
         if let libraryPath = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
-            librarySize = try await calculateSize(at: libraryPath)
+            librarySize = (try? await calculateSize(at: libraryPath)) ?? 0
         }
-        // Other is the residual after explicit categories are removed from the known storage roots, plus loose root-level files.
-        let residualOtherSize = knownRootsSize - appBundleSize - containersSize - appGroupSize - tweaksSize
-        let otherSize = residualOtherSize + librarySize
+        // Avoid rescanning already-counted categories inside known roots; only scan loose files/dirs.
+        let looseOtherSize = try await calculateLooseRootsResidual(roots: knownRoots, excludedDirNames: ["Applications", "Data", "Tweaks"])
+        let otherSize = looseOtherSize + librarySize
 
         return LCStorageBreakdown(
             totalSize: appBundleSize + containersSize + temporaryFilesSize + appGroupSize + tweaksSize + otherSize,
@@ -269,6 +268,24 @@ final class LCStorageManagementModel: ObservableObject {
         return uniqueURLs
     }
 
+    nonisolated private static func calculateLooseRootsResidual(roots: [URL], excludedDirNames: Set<String>) async throws -> Int64 {
+        let fm = FileManager.default
+        var total: Int64 = 0
+        for root in uniquePaths(roots) {
+            guard let contents = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: []) else {
+                continue
+            }
+            for item in contents {
+                try Task.checkCancellation()
+                if excludedDirNames.contains(item.lastPathComponent) {
+                    continue
+                }
+                total += (try? await calculateSize(at: item)) ?? 0
+            }
+        }
+        return total
+    }
+
     nonisolated private static func calculateSize(at url: URL) async throws -> Int64 {
         let fileManager = FileManager.default
         let resourceKeys: Set<URLResourceKey> = [
@@ -277,11 +294,19 @@ final class LCStorageManagementModel: ObservableObject {
             .fileAllocatedSizeKey,
             .fileSizeKey
         ]
+        if let rootValues = try? url.resourceValues(forKeys: resourceKeys),
+           rootValues.isRegularFile == true {
+            let fileSize = rootValues.totalFileAllocatedSize
+                ?? rootValues.fileAllocatedSize
+                ?? rootValues.fileSize
+                ?? 0
+            return Int64(fileSize)
+        }
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: Array(resourceKeys),
             options: [],
-            errorHandler: nil
+            errorHandler: { _, _ in true }
         ) else {
             return 0
         }

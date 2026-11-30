@@ -32,12 +32,20 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     dispatch_once(&onceToken, ^{
 #if !TARGET_OS_SIMULATOR
         void* taskSelf = SecTaskCreateFromSelf(NULL);
-        CFErrorRef error = NULL;
-        CFTypeRef cfans = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), &error);
-        if(cfans && CFGetTypeID(cfans) == CFStringGetTypeID()) {
-            ans = (__bridge NSString*)cfans;
+        if (taskSelf) {
+            CFErrorRef error = NULL;
+            CFTypeRef cfans = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), &error);
+            if (cfans) {
+                if (CFGetTypeID(cfans) == CFStringGetTypeID()) {
+                    ans = [(__bridge NSString*)cfans copy];
+                }
+                CFRelease(cfans);
+            }
+            if (error) {
+                CFRelease(error);
+            }
+            CFRelease(taskSelf);
         }
-        CFRelease(taskSelf);
 #endif
         if(!ans) {
             // the above seems not to work if the device is jailbroken by Palera1n, so we use the public api one as backup
@@ -70,10 +78,14 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     static dispatch_once_t once;
     static NSString *appGroupID = @"Unknown";
     dispatch_once(&once, ^{
-        NSArray* possibleAppGroups = @[
-            [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
-            [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
-        ];
+        NSString *teamId = [self teamIdentifier];
+        NSMutableArray* possibleAppGroups = [NSMutableArray array];
+        if (teamId.length > 0) {
+            [possibleAppGroups addObject:[@"group.com.SideStore.SideStore" stringByAppendingPathExtension:teamId]];
+            [possibleAppGroups addObject:[@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:teamId]];
+        }
+        [possibleAppGroups addObject:@"group.com.SideStore.SideStore"];
+        [possibleAppGroups addObject:@"group.com.rileytestut.AltStore"];
         
         // we prefer app groups with "Apps" in it, which indicate this app group is actually used by the store.
         for (NSString *group in possibleAppGroups) {
@@ -108,14 +120,20 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         }
         CFErrorRef error = NULL;
         void* taskSelf = SecTaskCreateFromSelf(NULL);
+        if (!taskSelf) {
+            return;
+        }
         CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.security.application-groups"), &error);
         CFRelease(taskSelf);
+        if (error) {
+            CFRelease(error);
+        }
         
         if(!value) {
             return;
         }
-        NSArray* appGroups = (__bridge NSArray *)value;
-        if(appGroups.count > 0) {
+        NSArray* appGroups = (__bridge_transfer NSArray *)value;
+        if([appGroups isKindOfClass:[NSArray class]] && appGroups.count > 0) {
             appGroupID = [appGroups firstObject];
         }
     });

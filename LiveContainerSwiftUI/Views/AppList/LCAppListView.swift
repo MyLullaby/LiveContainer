@@ -105,7 +105,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State private var isViewAppeared = false
     
-    @ObservedObject var searchContext: SearchContext = SearchContext()
+    @StateObject var searchContext = SearchContext()
     
     private var gridColumns: [GridItem] {
         let isRegular = horizontalSizeClass == .regular
@@ -132,7 +132,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return apps.filter { app in
                 app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
+                (app.appInfo.bundleIdentifier() ?? "").localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
     }
@@ -145,7 +145,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return apps.filter { app in
                 app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
+                (app.appInfo.bundleIdentifier() ?? "").localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
     }
@@ -1457,10 +1457,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     
     func startInstallApp(_ fileUrl:URL) async {
+        defer {
+            try? FileManager.default.removeItem(at: fileUrl)
+        }
         do {
             self.installprogressVisible = true
             try await installIpaFile(fileUrl)
-            try FileManager.default.removeItem(at: fileUrl)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true

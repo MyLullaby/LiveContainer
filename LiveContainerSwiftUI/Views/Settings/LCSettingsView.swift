@@ -196,9 +196,11 @@ struct LCSettingsView: View {
                 
                 Section {
                     Picker(selection: $selected32BitEmulator) {
+                        Text("lc.common.none".loc).tag("")
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
-                            Text("lc.common.none".loc).tag("")
-                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
+                            if let relPath = app.appInfo.relativeBundlePath {
+                                Text(app.appInfo.displayName()).tag(relPath)
+                            }
                         }
                     } label: {
                         Text("lc.settings.selected32BitEmulator".loc)
@@ -471,7 +473,7 @@ struct LCSettingsView: View {
                 Text("lc.settings.importCertFromBuiltinSideStoreDesc".loc)
             }
             .betterFileImporter(isPresented: $certificateImportFileAlert.show, types: [.p12], multiple: false, callback: { fileUrls in
-                certificateImportFileAlert.close(result: fileUrls[0])
+                certificateImportFileAlert.close(result: fileUrls.first)
             }, onDismiss: {
                 certificateImportFileAlert.close(result: nil)
             })
@@ -519,15 +521,21 @@ struct LCSettingsView: View {
     }
     
     func openGitHub() {
-        UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
+        if let url = URL(string: "https://github.com/LiveContainer/LiveContainer") {
+            UIApplication.shared.open(url)
+        }
     }
     
     func openGitHub2() {
-        UIApplication.shared.open(URL(string: "https://github.com/hugeBlack")!)
+        if let url = URL(string: "https://github.com/hugeBlack") {
+            UIApplication.shared.open(url)
+        }
     }
     
     func openTwitter() {
-        UIApplication.shared.open(URL(string: "https://twitter.com/khanhduytran0")!)
+        if let url = URL(string: "https://twitter.com/khanhduytran0") {
+            UIApplication.shared.open(url)
+        }
     }
 
     func clearNotifications() {
@@ -543,7 +551,7 @@ struct LCSettingsView: View {
 
     func export() {
         let fileManager = FileManager.default
-        let documentsURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+        guard let documentsURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         
         // 1. Copy embedded.mobileprovision from the main bundle to Documents
         if let embeddedURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {

@@ -395,19 +395,25 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSMutableDictionary* infoPlist = [NSMutableDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/Info.plist", bundlePath]];
         CFErrorRef error = NULL;
         void* taskSelf = SecTaskCreateFromSelf(NULL);
-        CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
-        CFRelease(taskSelf);
-        if (value) {
-            NSString *entStr = (__bridge NSString *)value;
-            CFRelease(value);
-            NSRange dotRange = [entStr rangeOfString:@"."];
-            if (dotRange.location != NSNotFound) {
-                NSString *expectedBundleId = [entStr substringFromIndex:dotRange.location + 1];
-                if(![infoPlist[@"CFBundleIdentifier"] isEqualToString:expectedBundleId]) {
-                    infoPlist[@"CFBundleIdentifier"] = expectedBundleId;
-                    [infoPlist writeBinToFile:[NSString stringWithFormat:@"%@/Info.plist", bundlePath] atomically:YES];
+        if (taskSelf) {
+            CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
+            CFRelease(taskSelf);
+            if (value) {
+                NSString *entStr = (__bridge_transfer NSString *)value;
+                if ([entStr isKindOfClass:[NSString class]]) {
+                    NSRange dotRange = [entStr rangeOfString:@"."];
+                    if (dotRange.location != NSNotFound) {
+                        NSString *expectedBundleId = [entStr substringFromIndex:dotRange.location + 1];
+                        if(![infoPlist[@"CFBundleIdentifier"] isEqualToString:expectedBundleId]) {
+                            infoPlist[@"CFBundleIdentifier"] = expectedBundleId;
+                            [infoPlist writeBinToFile:[NSString stringWithFormat:@"%@/Info.plist", bundlePath] atomically:YES];
+                        }
+                    }
                 }
             }
+        }
+        if (error) {
+            CFRelease(error);
         }
     }
     
