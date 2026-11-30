@@ -1012,12 +1012,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     ) -> some View {
         let draggingIsInDock = draggingAppId != nil && dockApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == draggingAppId }
         let borderColor = (wallpaperStore.useLightText ? Color.white : Color.primary)
+        let iconCornerRadius = springBoardIconCornerRadius(for: iconSize)
         HStack(spacing: isRegular ? 28 : 16) {
             ForEach(dockApps, id: \.self) { app in
                 let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
                 ZStack {
                     if draggingAppId == uid {
-                        RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                        RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
                             .strokeBorder(
                                 borderColor.opacity(isHoveringDock ? 0.7 : 0.4),
                                 style: StrokeStyle(lineWidth: 2, dash: [5, 4])
@@ -1036,10 +1037,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .frame(width: iconSize + (isRegular ? 18 : 12))
             }
             if isDragging && !draggingIsInDock && dockApps.count < 4 {
-                RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
                     .fill(borderColor.opacity(isHoveringDock ? 0.14 : 0.05))
                     .overlay(
-                        RoundedRectangle(cornerRadius: iconSize * 0.225, style: .continuous)
+                        RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
                             .strokeBorder(
                                 borderColor.opacity(isHoveringDock ? 0.75 : 0.38),
                                 style: StrokeStyle(lineWidth: isHoveringDock ? 2 : 1.5, dash: [5, 4])
@@ -2183,6 +2184,14 @@ extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
 }
 
+private func springBoardIconCornerRadius(for iconSize: CGFloat) -> CGFloat {
+    if #available(iOS 26.0, *) {
+        return iconSize * 0.2667
+    } else {
+        return iconSize * 0.225
+    }
+}
+
 private struct LCSpringBoardNavItem: Identifiable {
     let id = UUID()
     let view: AnyView
@@ -2211,8 +2220,8 @@ private struct LCSpringBoardIconContent: View {
     
     var body: some View {
         let isDark = iconStyle == 1 || (iconStyle == 2 && colorScheme == .dark)
-        let uiImage = app.appInfo.iconIsDarkIcon(isDark) ?? UIImage()
-        let cornerRadius = iconSize * 0.225
+        let uiImage = app.appInfo.springBoardIconIsDarkIcon(isDark) ?? app.appInfo.iconIsDarkIcon(isDark) ?? UIImage()
+        let cornerRadius = springBoardIconCornerRadius(for: iconSize)
         let isSigning = app.isSigningInProgress
         let showLoading = isSigning || isLaunching || app.isAppRunning
         
@@ -2353,7 +2362,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             iconClipView.clipsToBounds = true
             shadowContainerView.addSubview(iconClipView)
             
-            iconImageView.contentMode = .scaleAspectFit
+            iconImageView.contentMode = .scaleAspectFill
             iconImageView.backgroundColor = .clear
             iconClipView.addSubview(iconImageView)
             
@@ -2370,7 +2379,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         
         func updateIconSize(_ newSize: CGFloat) {
             iconSize = newSize
-            let cornerRadius = newSize * 0.225
+            let cornerRadius = springBoardIconCornerRadius(for: newSize)
             iconClipView.layer.cornerRadius = cornerRadius
             setNeedsLayout()
         }
@@ -2383,7 +2392,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             iconClipView.frame = shadowContainerView.bounds
             iconImageView.frame = iconClipView.bounds
             pressDimView.frame = iconClipView.bounds
-            let cornerRadius = min(bounds.width, bounds.height) * 0.225
+            let cornerRadius = springBoardIconCornerRadius(for: min(bounds.width, bounds.height))
             iconClipView.layer.cornerRadius = cornerRadius
             shadowContainerView.layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
             shadowContainerView.transform = savedTransform
@@ -2459,7 +2468,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             guard let view = hostView, view.iconClipView.window != nil else { return nil }
             let params = UIPreviewParameters()
             params.backgroundColor = .clear
-            let cornerRadius = min(view.iconClipView.bounds.width, view.iconClipView.bounds.height) * 0.225
+            let cornerRadius = springBoardIconCornerRadius(for: min(view.iconClipView.bounds.width, view.iconClipView.bounds.height))
             params.visiblePath = UIBezierPath(roundedRect: view.iconClipView.bounds, cornerRadius: cornerRadius)
             return UITargetedPreview(view: view.iconClipView, parameters: params)
         }
@@ -2503,7 +2512,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
             view.cancelPressImmediately()
             let params = UIDragPreviewParameters()
             params.backgroundColor = .clear
-            let cornerRadius = min(view.iconClipView.bounds.width, view.iconClipView.bounds.height) * 0.225
+            let cornerRadius = springBoardIconCornerRadius(for: min(view.iconClipView.bounds.width, view.iconClipView.bounds.height))
             params.visiblePath = UIBezierPath(roundedRect: view.iconClipView.bounds, cornerRadius: cornerRadius)
             return UITargetedDragPreview(view: view.iconClipView, parameters: params)
         }

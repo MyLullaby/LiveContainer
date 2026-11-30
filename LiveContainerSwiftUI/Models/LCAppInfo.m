@@ -218,15 +218,61 @@
 
 }
 
+- (UIImage*)springBoardIconIsDarkIcon:(BOOL)isDarkIcon {
+    if(_cachedSpringBoardIcon && !isDarkIcon) {
+        return _cachedSpringBoardIcon;
+    } else if (_cachedSpringBoardIconDark && isDarkIcon) {
+        return _cachedSpringBoardIconDark;
+    }
+    
+    UIImage* uiIcon;
+    NSString* cachedIconPath;
+    if(isDarkIcon) {
+        cachedIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconSBDark.png"];
+    } else {
+        cachedIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconSBLight.png"];
+    }
+    NSURL* cachedIconUrl = [NSURL fileURLWithPath:cachedIconPath];
+    
+    if([NSFileManager.defaultManager fileExistsAtPath:cachedIconPath]) {
+        CGImageRef imageRef = loadCGImageFromURL(cachedIconUrl);
+        if(imageRef) {
+            uiIcon = [UIImage imageWithCGImage:imageRef];
+            CGImageRelease(imageRef);
+        }
+    }
+    
+    if(!uiIcon) {
+        uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:isDarkIcon hasBorder:NO];
+        if(uiIcon) {
+            saveCGImage([uiIcon CGImage], cachedIconUrl);
+        }
+    }
+    
+    if(isDarkIcon) {
+        _cachedSpringBoardIconDark = uiIcon;
+    } else {
+        _cachedSpringBoardIcon = uiIcon;
+    }
+    
+    return uiIcon;
+}
+
 - (void)clearIconCache {
     NSString* lightModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconLight.png"];
     NSString* darkModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconDark.png"];
+    NSString* sbLightModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconSBLight.png"];
+    NSString* sbDarkModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconSBDark.png"];
     [NSFileManager.defaultManager removeItemAtPath:lightModeIconPath error:nil];
     [NSFileManager.defaultManager removeItemAtPath:darkModeIconPath error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:sbLightModeIconPath error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:sbDarkModeIconPath error:nil];
     [self setCachedColor:nil];
     [self setCachedColorDark:nil];
     _cachedIcon = nil;
     _cachedIconDark = nil;
+    _cachedSpringBoardIcon = nil;
+    _cachedSpringBoardIconDark = nil;
 }
 
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style {

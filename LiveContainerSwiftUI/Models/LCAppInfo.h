@@ -60,10 +60,13 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property UIColor* cachedColorDark;
 @property UIImage* cachedIcon;
 @property UIImage* cachedIconDark;
+@property UIImage* cachedSpringBoardIcon;
+@property UIImage* cachedSpringBoardIconDark;
 
 - (void)setBundlePath:(NSString*)newBundlePath;
 - (NSMutableDictionary*)info;
 - (UIImage*)iconIsDarkIcon:(BOOL)isDarkIcon;
+- (UIImage*)springBoardIconIsDarkIcon:(BOOL)isDarkIcon;
 - (void)clearIconCache;
 - (NSString*)displayName;
 - (NSString*)bundlePath;
