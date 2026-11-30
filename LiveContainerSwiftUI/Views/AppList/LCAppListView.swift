@@ -298,19 +298,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             handleURL(url: link)
         }
         .onForeground { receivePendingPlugin() }
-        .onDrop(of: [.url], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, error in
-                guard let url else { return }
-                Task {
-                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
-                        return
-                    }
-                    await openWebView(urlString: urlToOpen)
-                }
-            }
-            return true
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
             if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
@@ -610,6 +597,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     },
                     onDragEnded: {
                         handleSpringBoardDragEnded()
+                    },
+                    onExternalURLDrop: { url in
+                        Task {
+                            guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
+                                return
+                            }
+                            await openWebView(urlString: urlToOpen)
+                        }
                     }
                 )
                 .allowsHitTesting(false)
@@ -1297,6 +1292,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .onDrop(of: [.url], isTargeted: nil) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, error in
+                guard let url else { return }
+                Task {
+                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
+                        return
+                    }
+                    await openWebView(urlString: urlToOpen)
+                }
+            }
+            return true
+        }
     }
     
     var JITEnablingModal : some View {
@@ -2539,6 +2547,7 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var onDragChanged: (String, CGPoint) -> Void
     var onDropPerformed: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
+    var onExternalURLDrop: (URL) -> Void
     
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -2703,34 +2712,53 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             parent.onBlankLongPress(globalPt)
         }
         
-        // MARK: - UIDropInteractionDelegate (120fps live reorder, edge page flip & Dock pin/unpin)
+        // MARK: - UIDropInteractionDelegate (120fps live reorder, edge page flip, Dock pin/unpin & external URL drop)
         
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
-            session.localDragSession != nil && (session.items.first?.localObject as? String) != nil
+            if session.localDragSession != nil, (session.items.first?.localObject as? String) != nil {
+                return true
+            }
+            return session.canLoadObjects(ofClass: URL.self)
         }
         
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
-            guard let host = attachedHost,
-                  let window = host.window,
-                  let uid = session.items.first?.localObject as? String else {
-                return UIDropProposal(operation: .cancel)
+            if let host = attachedHost,
+               let window = host.window,
+               session.localDragSession != nil,
+               let uid = session.items.first?.localObject as? String {
+                let hostPt = session.location(in: host)
+                let globalPt = host.convert(hostPt, to: window)
+                parent.onDragChanged(uid, globalPt)
+                let proposal = UIDropProposal(operation: .move)
+                proposal.isPrecise = true
+                return proposal
             }
-            let hostPt = session.location(in: host)
-            let globalPt = host.convert(hostPt, to: window)
-            parent.onDragChanged(uid, globalPt)
-            return UIDropProposal(operation: .move)
+            if session.canLoadObjects(ofClass: URL.self) {
+                return UIDropProposal(operation: .copy)
+            }
+            return UIDropProposal(operation: .cancel)
         }
         
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
             if let host = attachedHost,
                let window = host.window,
+               session.localDragSession != nil,
                let uid = session.items.first?.localObject as? String {
                 let hostPt = session.location(in: host)
                 let globalPt = host.convert(hostPt, to: window)
                 parent.onDropPerformed(uid, globalPt)
-            } else {
-                parent.onDragEnded()
+                return
             }
+            if session.canLoadObjects(ofClass: URL.self) {
+                session.loadObjects(ofClass: URL.self) { [weak self] items in
+                    if let url = items.first as? URL {
+                        DispatchQueue.main.async {
+                            self?.parent.onExternalURLDrop(url)
+                        }
+                    }
+                }
+            }
+            parent.onDragEnded()
         }
         
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession) {
