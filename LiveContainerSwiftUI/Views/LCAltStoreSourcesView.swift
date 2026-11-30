@@ -487,10 +487,12 @@ struct LCSourcesView: View {
     @StateObject private var viewModel = AltStoreSourcesViewModel()
     @State private var errorMessage: String?
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
-    @ObservedObject public var searchContext: SearchContext = SearchContext()
+    @StateObject public var searchContext: SearchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
     @State private var isManagingSources = false
     @State private var isShowingUpdates = false
+    @State private var cachedCatalogIndex = AltStoreCatalogIndex.empty
+    @State private var cachedUpdateCount = 0
     
     @EnvironmentObject private var sharedModel : SharedModel
     
@@ -557,11 +559,11 @@ struct LCSourcesView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        recomputeUpdateCatalog()
                         isShowingUpdates = true
                     } label: {
-                        let count = availableUpdateCount
-                        if count > 0 {
-                            Label("\(count)", systemImage: "arrow.down.circle.fill")
+                        if cachedUpdateCount > 0 {
+                            Label("\(cachedUpdateCount)", systemImage: "arrow.down.circle.fill")
                         } else {
                             Label("更新", systemImage: "arrow.down.circle")
                         }
@@ -625,16 +627,27 @@ struct LCSourcesView: View {
         }
         .sheet(isPresented: $isShowingUpdates) {
             LCSourcesUpdatesSheet(
-                catalogIndex: currentCatalogIndex,
+                catalogIndex: cachedCatalogIndex,
                 installedApps: sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : []),
                 isPresented: $isShowingUpdates,
                 onInstallURL: { url in
                     isShowingUpdates = false
-                    install(downloadURL: url)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        install(downloadURL: url)
+                    }
                 }
             )
         }
         .searchable(text: $searchContext.query, placement: .navigationBarDrawer(displayMode: .always))
+        .onReceive(viewModel.$sources) { sources in
+            recomputeUpdateCatalog(sources: sources)
+        }
+        .onReceive(sharedModel.$apps) { _ in
+            recomputeUpdateCatalog()
+        }
+        .onReceive(sharedModel.$isHiddenAppUnlocked) { _ in
+            recomputeUpdateCatalog()
+        }
 
         .onAppear {
             if sharedModel.selectedTab == .sources || LCUtils.appGroupUserDefault.object(forKey: "LCSpringBoardMode") == nil || LCUtils.appGroupUserDefault.bool(forKey: "LCSpringBoardMode") {
@@ -710,8 +723,9 @@ struct LCSourcesView: View {
         return true
     }
     
-    private var currentCatalogIndex: AltStoreCatalogIndex {
-        let snapshots = viewModel.sources.compactMap { item -> AltStoreCatalogSourceSnapshot? in
+    private func recomputeUpdateCatalog(sources: [AltStoreSourcesViewModel.SourceItem]? = nil) {
+        let sourceList = sources ?? viewModel.sources
+        let snapshots = sourceList.compactMap { item -> AltStoreCatalogSourceSnapshot? in
             guard let source = item.source else { return nil }
             return AltStoreCatalogSourceSnapshot(
                 url: item.url,
@@ -720,11 +734,7 @@ struct LCSourcesView: View {
                 source: source
             )
         }
-        return AltStoreCatalogIndex.build(from: snapshots)
-    }
-    
-    private var availableUpdateCount: Int {
-        let index = currentCatalogIndex
+        let index = AltStoreCatalogIndex.build(from: snapshots)
         let apps = sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : [])
         var count = 0
         for app in apps {
@@ -740,7 +750,8 @@ struct LCSourcesView: View {
                 count += 1
             }
         }
-        return count
+        cachedCatalogIndex = index
+        cachedUpdateCount = count
     }
     
     @MainActor

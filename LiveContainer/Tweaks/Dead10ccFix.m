@@ -160,8 +160,12 @@ void initDead10ccFix(void) {
                 continue;
             }
         }
-        int (*_sqlite3_lockstate)(char*, int) = dlsym(RTLD_DEFAULT, "_sqlite3_lockstate");
-        int sqlite_lock = _sqlite3_lockstate ? _sqlite3_lockstate(path_c, pid) : -1;
+        static int (*sqlite3LockStateFn)(char*, int) = NULL;
+        static dispatch_once_t lockStateOnce;
+        dispatch_once(&lockStateOnce, ^{
+            sqlite3LockStateFn = (int (*)(char*, int))dlsym(RTLD_DEFAULT, "_sqlite3_lockstate");
+        });
+        int sqlite_lock = sqlite3LockStateFn ? sqlite3LockStateFn(path_c, pid) : -1;
         if (sqlite_lock == 0) {
             continue;
         }

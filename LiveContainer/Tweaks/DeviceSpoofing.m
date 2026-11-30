@@ -43,6 +43,7 @@
 #import <sys/sysctl.h>
 #import <sys/utsname.h>
 #import <os/lock.h>
+#import <pthread.h>
 #import <stdatomic.h>
 #import <time.h>
 #import <unistd.h>
@@ -362,7 +363,19 @@ const LCDeviceProfile kDeviceProfileiPhone13Pro = {
 static _Atomic BOOL g_deviceSpoofingEnabled = NO;
 static _Atomic BOOL g_deviceSpoofingConfigLocked = NO;
 static _Atomic BOOL g_deviceSpoofingConfigLockLogged = NO;
-static os_unfair_lock g_deviceSpoofingConfigLock = OS_UNFAIR_LOCK_INIT;
+static pthread_mutex_t g_deviceSpoofingConfigLock;
+
+static inline pthread_mutex_t *LCDeviceSpoofingConfigMutex(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&g_deviceSpoofingConfigLock, &attr);
+        pthread_mutexattr_destroy(&attr);
+    });
+    return &g_deviceSpoofingConfigLock;
+}
 
 static inline BOOL LCDeviceSpoofingConfigIsLocked(void) {
     return atomic_load_explicit(&g_deviceSpoofingConfigLocked, memory_order_acquire);
@@ -376,25 +389,26 @@ static inline void LCDeviceSpoofingLogConfigLockedOnce(void) {
 }
 
 static inline void LCDeviceSpoofingSetConfigLocked(BOOL locked) {
-    os_unfair_lock_lock(&g_deviceSpoofingConfigLock);
+    pthread_mutex_t *mutex = LCDeviceSpoofingConfigMutex();
+    pthread_mutex_lock(mutex);
     atomic_store_explicit(&g_deviceSpoofingConfigLocked, locked, memory_order_release);
     if (!locked) {
         atomic_store_explicit(&g_deviceSpoofingConfigLockLogged, NO, memory_order_release);
     }
-    os_unfair_lock_unlock(&g_deviceSpoofingConfigLock);
+    pthread_mutex_unlock(mutex);
 }
 
-static inline void LCUnfairLockUnlockCleanup(os_unfair_lock **lockPtr) {
+static inline void LCRecursiveMutexUnlockCleanup(pthread_mutex_t **lockPtr) {
     if (lockPtr && *lockPtr) {
-        os_unfair_lock_unlock(*lockPtr);
+        pthread_mutex_unlock(*lockPtr);
     }
 }
 
 #define LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD() \
-    os_unfair_lock *lc_ds_config_lock __attribute__((cleanup(LCUnfairLockUnlockCleanup))) = &g_deviceSpoofingConfigLock; \
-    os_unfair_lock_lock(lc_ds_config_lock); \
+    pthread_mutex_t *lc_ds_config_lock __attribute__((cleanup(LCRecursiveMutexUnlockCleanup))) = LCDeviceSpoofingConfigMutex(); \
+    pthread_mutex_lock(lc_ds_config_lock); \
     if (LCDeviceSpoofingConfigIsLocked()) { \
-        os_unfair_lock_unlock(lc_ds_config_lock); \
+        pthread_mutex_unlock(lc_ds_config_lock); \
         lc_ds_config_lock = NULL; \
         LCDeviceSpoofingLogConfigLockedOnce(); \
         return; \
