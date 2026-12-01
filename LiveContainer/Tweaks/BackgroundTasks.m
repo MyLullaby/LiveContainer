@@ -1,4 +1,5 @@
-#import "../LiveContainer/utils.h"
+#import "../utils.h"
+#import "Tweaks.h"
 #import <dlfcn.h>
 
 static NSString *guestTaskPrefix;
@@ -149,8 +150,7 @@ static BOOL hook_isPermissibleIdentifier(id self, SEL selector, NSString *identi
     return originalIsPermissibleIdentifier(self, selector, identifier);
 }
 
-__attribute__((constructor))
-static void BackgroundTasksGuestHooksInit(void) {
+void LCBackgroundTasksGuestHooksInit(void) {
     if (!NSUserDefaults.lcGuestAppId || ![NSUserDefaults.guestAppInfo[@"fixBackgroundTaskIdentifiers"] boolValue]) return;
     if (@available(iOS 26.0, *)) {
         NSString *guestBundleIdentifier = NSUserDefaults.lcGuestAppId;

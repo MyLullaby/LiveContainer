@@ -633,6 +633,8 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     LCDocumentPickerHooksInit();
     LCReturnToLibraryHooksInit();
     LCGuestURLRouterInit();
+    LCBackgroundTasksGuestHooksInit();
+    LCOrientationLockHooksInit();
     if ([guestAppInfo[@"helperProcessesSupport"] boolValue]) {
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }

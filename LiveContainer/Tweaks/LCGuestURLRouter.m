@@ -36,6 +36,11 @@ static NSArray *LCSchemes(NSDictionary *info) {
     return schemes;
 }
 
+static BOOL LCOwnsGuestURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    return LCIsGuestScheme(scheme) && [LCSchemes(NSBundle.mainBundle.infoDictionary) containsObject:scheme];
+}
+
 static NSArray<NSString *> *LCGuestRoots(void) {
     NSMutableArray *roots = [NSMutableArray new];
     NSString *home = @(getenv("LC_HOME_PATH") ?: "");
@@ -67,10 +72,6 @@ static NSArray<NSString *> *LCSharedGuestRoots(void) {
 static NSDictionary *LCTargetForURL(NSURL *url) {
     NSString *scheme = url.scheme.lowercaseString;
     if (!LCIsGuestScheme(scheme)) return nil;
-    if ([LCSchemes(NSBundle.mainBundle.infoDictionary) containsObject:scheme]) {
-        LCDebugLog(@"GuestURL", @"resolve scheme=%@ result=self", scheme);
-        return nil;
-    }
     BOOL returning = returnTarget && -returnDate.timeIntervalSinceNow < 900 && [returnTarget[@"schemes"] containsObject:scheme];
     NSDictionary *firstTarget, *runningTarget;
     for (NSString *root in LCSharedGuestRoots()) {
@@ -118,7 +119,9 @@ static void LCRouteError(NSString *message) {
 }
 
 @implementation LCGuestURLRouter
-+ (BOOL)canRouteURL:(NSURL *)url { return !NSUserDefaults.isSideStore && LCTargetForURL(url) != nil; }
++ (BOOL)canRouteURL:(NSURL *)url {
+    return !NSUserDefaults.isSideStore && (LCOwnsGuestURL(url) || LCTargetForURL(url) != nil);
+}
 
 + (NSDictionary *)requestForURL:(NSURL *)url {
     if (![url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] ||
@@ -173,8 +176,79 @@ static void LCSendGuestURL(NSURL *url, NSDictionary *target, void (^completion)(
     [UIApplication.sharedApplication openURL:control.URL options:@{} completionHandler:completion];
 }
 
-static BOOL LCRouteGuestURL(NSURL *url, void (^completion)(BOOL)) {
+@interface UIOpenURLContext (LCGuestURLRouter)
+- (instancetype)initWithURL:(NSURL *)url options:(UISceneOpenURLOptions *)options;
+- (NSURL *)lc_guest_URL;
+- (UISceneOpenURLOptions *)lc_guest_options;
+@end
+
+@interface UISceneOpenURLOptions (LCGuestURLRouter)
++ (instancetype)_optionsFromDictionary:(NSDictionary *)options;
+@end
+
+static UIScene *LCForegroundGuestScene(UIApplication *app) {
+    UIScene *scene = nil;
+    for (UIScene *candidate in app.connectedScenes) {
+        if (candidate.activationState == UISceneActivationStateForegroundActive) {
+            if ([candidate isKindOfClass:UIWindowScene.class] && ((UIWindowScene *)candidate).keyWindow) {
+                scene = candidate;
+                break;
+            }
+            if (!scene || scene.activationState != UISceneActivationStateForegroundActive) scene = candidate;
+        } else if (!scene && candidate.activationState == UISceneActivationStateForegroundInactive) {
+            scene = candidate;
+        }
+    }
+    return scene;
+}
+
+static BOOL LCGuestUsesScenes(void) {
+    return NSBundle.mainBundle.infoDictionary[@"UIApplicationSceneManifest"] != nil;
+}
+
+static BOOL LCOpenGuestAppDelegateURL(UIApplication *app, NSURL *url, NSString *source) {
+    id<UIApplicationDelegate> delegate = app.delegate;
+    if ([delegate respondsToSelector:@selector(application:openURL:options:)]) {
+        return [delegate application:app openURL:url options:source ? @{UIApplicationOpenURLOptionsSourceApplicationKey: source} : @{}];
+    }
+    if ([delegate respondsToSelector:@selector(application:openURL:sourceApplication:annotation:)]) {
+        return [delegate application:app openURL:url sourceApplication:source annotation:nil];
+    }
+    return NO;
+}
+
+static BOOL LCOpenOwnGuestURL(NSURL *url, UIScene *scene) {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!scene) scene = LCForegroundGuestScene(app);
+    NSString *source = NSUserDefaults.lcGuestAppId;
+    id<UISceneDelegate> sceneDelegate = scene.delegate;
+    if (sceneDelegate || LCGuestUsesScenes()) {
+        if (![sceneDelegate respondsToSelector:@selector(scene:openURLContexts:)] ||
+            ![UIOpenURLContext instancesRespondToSelector:@selector(initWithURL:options:)] ||
+            ![UISceneOpenURLOptions respondsToSelector:@selector(_optionsFromDictionary:)]) return NO;
+        UISceneOpenURLOptions *sceneOptions = [UISceneOpenURLOptions _optionsFromDictionary:
+            @{UIApplicationLaunchOptionsSourceApplicationKey: source}];
+        if (!sceneOptions) return NO;
+        UIOpenURLContext *context = [[UIOpenURLContext alloc] initWithURL:url options:sceneOptions];
+        if (!context) return NO;
+        [sceneDelegate scene:scene openURLContexts:[NSSet setWithObject:context]];
+        return YES;
+    }
+
+    return LCOpenGuestAppDelegateURL(app, url, source);
+}
+
+static BOOL LCRouteGuestURL(NSURL *url, UIScene *scene, BOOL universalLinksOnly, void (^completion)(BOOL)) {
     LCDebugLog(@"GuestURL", @"openURL scheme=%@", url.scheme.lowercaseString ?: @"(none)");
+    if (LCOwnsGuestURL(url)) {
+        // The system registers the LC host, not the running guest's scheme.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL delivered = !universalLinksOnly && LCOpenOwnGuestURL(url, scene);
+            LCDebugLog(@"GuestURL", @"self-open scheme=%@ delivered=%d", url.scheme.lowercaseString, delivered);
+            if (completion) completion(delivered);
+        });
+        return YES;
+    }
     NSDictionary *target = LCTargetForURL(url);
     if (!target) return NO;
     dispatch_async(dispatch_get_main_queue(), ^{ LCSendGuestURL(url, target, completion); });
@@ -213,10 +287,91 @@ static NSURL *LCDecodeGuestURL(NSURL *url, NSString **source) {
     return original;
 }
 
-@interface UIOpenURLContext (LCGuestURLRouter)
-- (NSURL *)lc_guest_URL;
-- (UISceneOpenURLOptions *)lc_guest_options;
-@end
+static NSURL *LCURLFromValue(id value) {
+    if ([value isKindOfClass:NSURL.class]) return value;
+    if ([value isKindOfClass:NSString.class]) return [NSURL URLWithString:value];
+    return nil;
+}
+
+static BOOL LCIsGuestRouteEnvelope(NSURL *url) {
+    return [url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] &&
+           [url.host isEqualToString:@"guest-route"];
+}
+
+static NSURL *LCGuestLaunchPayload(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if ([scheme isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString]) return nil;
+    return (LCIsGuestScheme(scheme) || url.isFileURL || [scheme isEqualToString:@"http"] ||
+            [scheme isEqualToString:@"https"]) ? url : nil;
+}
+
+// A launch addressed to another guest or another container is not an incoming payload.
+static BOOL LCUnwrapLegacyGuestURL(NSURL *url, NSURL **payload) {
+    if (![url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString]) return NO;
+    BOOL launch = [url.host isEqualToString:@"livecontainer-launch"];
+    if (!launch && ![url.host isEqualToString:@"open-url"]) return NO;
+    NSString *bundle = nil, *container = nil, *encoded = nil;
+    for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+        if ([item.name isEqualToString:@"bundle-name"]) bundle = item.value;
+        if ([item.name isEqualToString:@"container-folder-name"]) container = item.value;
+        if ([item.name isEqualToString:launch ? @"open-url" : @"url"]) encoded = item.value;
+    }
+    if (launch) {
+        if (![bundle isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent]) return NO;
+        NSString *targetContainer = container ?: NSUserDefaults.guestAppInfo[@"LCDataUUID"];
+        if (![targetContainer isEqualToString:@(getenv("HOME") ?: "").lastPathComponent]) return NO;
+    }
+    NSData *data = encoded.length ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+    NSString *value = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    *payload = LCGuestLaunchPayload(LCURLFromValue(value));
+    return YES;
+}
+
+static NSURL *LCAccessSharedGuestFile(NSURL *url) {
+    if (!url.isFileURL) return url;
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    NSString *key = @"LCLaunchExtensionFileBookmark";
+    NSData *data = [defaults dataForKey:key];
+    if (!data) return url;
+
+    static NSMutableDictionary<NSString *, NSURL *> *scopedURLs;
+    if (!scopedURLs) scopedURLs = [NSMutableDictionary new];
+    NSURL *scoped = [NSURL URLByResolvingBookmarkData:data options:(1UL << 10)
+                                       relativeToURL:nil bookmarkDataIsStale:NULL error:nil];
+    NSString *path = url.URLByStandardizingPath.URLByResolvingSymlinksInPath.path;
+    if (!scoped.isFileURL || ![scoped.URLByStandardizingPath.URLByResolvingSymlinksInPath.path isEqualToString:path]) return url;
+    if (!scopedURLs[path]) {
+        if (![scoped startAccessingSecurityScopedResource]) return url;
+        // The guest may open the file after its URL callback returns.
+        scopedURLs[path] = scoped;
+    }
+    if ([data isEqual:[defaults dataForKey:key]]) [defaults removeObjectForKey:key];
+    return scopedURLs[path];
+}
+
+static BOOL LCContinueLegacyGuestWebURL(NSURL *url, NSURL *envelope, UIScene *scene) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"https"] &&
+        !([envelope.host isEqualToString:@"livecontainer-launch"] && [scheme isEqualToString:@"http"])) return NO;
+    UIApplication *app = UIApplication.sharedApplication;
+    if (!scene) scene = LCForegroundGuestScene(app);
+    NSUserActivity *activity = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
+    activity.webpageURL = url;
+    BOOL handled = NO;
+    id<UISceneDelegate> sceneDelegate = scene.delegate;
+    if (sceneDelegate || LCGuestUsesScenes()) {
+        if ([sceneDelegate respondsToSelector:@selector(scene:continueUserActivity:)]) {
+            [sceneDelegate scene:scene continueUserActivity:activity];
+            handled = YES;
+        }
+    } else if ([app.delegate respondsToSelector:@selector(application:continueUserActivity:restorationHandler:)]) {
+        handled = [app.delegate application:app continueUserActivity:activity restorationHandler:^(NSArray<id<UIUserActivityRestoring>> *objects) {
+            for (id<UIUserActivityRestoring> object in objects) [object restoreUserActivityState:activity];
+        }];
+    }
+    LCDebugLog(@"GuestURL", @"running-web-delivery scheme=%@ handled=%d", scheme, handled);
+    return YES;
+}
 
 static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
     @synchronized (context) {
@@ -259,16 +414,17 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
     return result;
 }
 - (void)lc_guest_openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL))completion {
-    if (!LCRouteGuestURL(url, completion)) [self lc_guest_openURL:url options:options completionHandler:completion];
+    if (!LCRouteGuestURL(url, nil, [options[UIApplicationOpenURLOptionUniversalLinksOnly] boolValue], completion)) {
+        [self lc_guest_openURL:url options:options completionHandler:completion];
+    }
 }
 - (BOOL)lc_guest_openURL:(NSURL *)url {
-    return LCRouteGuestURL(url, nil) || [self lc_guest_openURL:url];
+    return LCRouteGuestURL(url, nil, NO, nil) || [self lc_guest_openURL:url];
 }
 - (void)lc_guest_applicationOpenURLAction:(id)action payload:(NSDictionary *)payload origin:(id)origin {
-    id value = payload[UIApplicationLaunchOptionsURLKey];
-    NSURL *url = [value isKindOfClass:NSString.class] ? [NSURL URLWithString:value] : value;
+    NSURL *url = LCURLFromValue(payload[UIApplicationLaunchOptionsURLKey]);
     if (!url && [action isKindOfClass:UIOpenURLAction.class]) url = [action url];
-    if ([url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] && [url.host isEqualToString:@"guest-route"]) {
+    if (LCIsGuestRouteEnvelope(url)) {
         NSString *source;
         NSURL *decoded = LCDecodeGuestURL(url, &source);
         if (!decoded) { LCRouteError(@"目标应用状态已变化，请返回原应用重试。"); return; }
@@ -279,19 +435,31 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
         [self lc_guest_applicationOpenURLAction:[[UIOpenURLAction alloc] initWithURL:decoded] payload:updated origin:source ?: origin];
         return;
     }
+    NSURL *decoded = nil;
+    BOOL wrapped = LCUnwrapLegacyGuestURL(url, &decoded);
+    NSURL *deliveredURL = wrapped ? decoded : url;
+    if ([deliveredURL isEqual:LCURLFromValue(NSUserDefaults.lcLaunchURL)]) initialURLDelivered = YES;
+    if (wrapped && (!decoded || LCContinueLegacyGuestWebURL(decoded, url, nil))) return;
+    deliveredURL = LCAccessSharedGuestFile(deliveredURL);
+    if (wrapped || deliveredURL != url) {
+        NSMutableDictionary *updated = payload.mutableCopy ?: [NSMutableDictionary new];
+        updated[UIApplicationLaunchOptionsURLKey] = deliveredURL.absoluteString;
+        LCDebugLog(@"GuestURL", @"running-delivery scheme=%@ target=app-delegate", deliveredURL.scheme.lowercaseString);
+        [self lc_guest_applicationOpenURLAction:[[UIOpenURLAction alloc] initWithURL:deliveredURL] payload:updated origin:origin];
+        return;
+    }
     [self lc_guest_applicationOpenURLAction:action payload:payload origin:origin];
 }
 - (void)lc_guest_connectScene:(id)scene transitionContext:(UIApplicationSceneTransitionContext *)context {
-    NSURL *url = nil;
-    if (!initialURLDelivered && NSUserDefaults.lcLaunchURL) url = [NSURL URLWithString:NSUserDefaults.lcLaunchURL];
-    initialURLDelivered = YES;
-    id value = context.payload[UIApplicationLaunchOptionsURLKey];
-    if (!url) url = [value isKindOfClass:NSString.class] ? [NSURL URLWithString:value] : value;
-    if (!url) for (id action in context.actions) if ([action isKindOfClass:UIOpenURLAction.class]) { url = [action url]; break; }
-    NSString *source;
-    NSURL *decoded = LCDecodeGuestURL(url, &source);
-    BOOL routing = [url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] && [url.host isEqualToString:@"guest-route"];
-    if (routing) {
+    NSURL *incoming = LCURLFromValue(context.payload[UIApplicationLaunchOptionsURLKey]);
+    if (!incoming) for (id action in context.actions) if ([action isKindOfClass:UIOpenURLAction.class]) { incoming = [action url]; break; }
+    NSURL *pending = initialURLDelivered ? nil : LCURLFromValue(NSUserDefaults.lcLaunchURL);
+    BOOL usePending = pending && context && (LCGuestUsesScenes() || LCIsGuestRouteEnvelope(pending));
+    NSURL *url = usePending ? pending : incoming;
+    if (LCIsGuestRouteEnvelope(url)) {
+        NSString *source;
+        NSURL *decoded = LCDecodeGuestURL(url, &source);
+        if (usePending || [url isEqual:pending]) initialURLDelivered = YES;
         NSMutableDictionary *payload = context.payload.mutableCopy ?: [NSMutableDictionary new];
         [payload removeObjectForKey:UIApplicationLaunchOptionsURLKey];
         if (decoded) payload[UIApplicationLaunchOptionsURLKey] = url.absoluteString;
@@ -303,6 +471,29 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
         if (decoded) [actions addObject:[[UIOpenURLAction alloc] initWithURL:url]];
         context.actions = actions;
         if (!decoded) dispatch_async(dispatch_get_main_queue(), ^{ LCRouteError(@"目标应用状态已变化，请返回原应用重试。"); });
+    } else if (context) {
+        NSURL *decoded = nil;
+        BOOL wrapped = LCUnwrapLegacyGuestURL(url, &decoded);
+        if (!wrapped) decoded = LCGuestLaunchPayload(url);
+        if (usePending || [decoded isEqual:pending]) initialURLDelivered = YES;
+        NSURL *deliveredURL = LCAccessSharedGuestFile(decoded);
+        if (usePending || wrapped || (decoded && deliveredURL != url)) {
+            NSMutableDictionary *payload = context.payload.mutableCopy ?: [NSMutableDictionary new];
+            payload[UIApplicationLaunchOptionsURLKey] = deliveredURL.absoluteString;
+            context.payload = payload;
+            NSMutableSet *actions = context.actions.mutableCopy ?: [NSMutableSet new];
+            for (id action in context.actions) {
+                if (![action isKindOfClass:UIOpenURLAction.class]) continue;
+                NSURL *actionURL = [action url], *actionPayload = nil;
+                if ([actionURL isEqual:url] || [actionURL isEqual:decoded] ||
+                    (LCUnwrapLegacyGuestURL(actionURL, &actionPayload) && [actionPayload isEqual:decoded])) {
+                    [actions removeObject:action];
+                }
+            }
+            if (deliveredURL) [actions addObject:[[UIOpenURLAction alloc] initWithURL:deliveredURL]];
+            context.actions = actions;
+            if (deliveredURL) LCDebugLog(@"GuestURL", @"launch-delivery scheme=%@ target=scene", deliveredURL.scheme.lowercaseString);
+        }
     }
     [self lc_guest_connectScene:scene transitionContext:context];
 }
@@ -310,21 +501,40 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
 
 @implementation UIScene (LCGuestURLRouter)
 - (void)lc_guest_openURL:(NSURL *)url options:(UISceneOpenExternalURLOptions *)options completionHandler:(void (^)(BOOL))completion {
-    if (!LCRouteGuestURL(url, completion)) [self lc_guest_openURL:url options:options completionHandler:completion];
+    if (!LCRouteGuestURL(url, self, options.universalLinksOnly, completion)) {
+        [self lc_guest_openURL:url options:options completionHandler:completion];
+    }
 }
 - (void)lc_guest_scene:(id)scene didReceiveActions:(NSSet *)actions fromTransitionContext:(id)context {
     NSMutableSet *updated = actions.mutableCopy;
     for (id action in actions) {
         if (![action isKindOfClass:UIOpenURLAction.class]) continue;
         NSURL *url = [action url];
-        if (![url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] || ![url.host isEqualToString:@"guest-route"]) continue;
-        [updated removeObject:action];
-        NSString *source;
-        NSURL *decoded = LCDecodeGuestURL(url, &source);
-        if (decoded) {
-            if ([url.absoluteString isEqualToString:NSUserDefaults.lcLaunchURL]) initialURLDelivered = YES;
-            [updated addObject:action];
-        } else LCRouteError(@"目标应用状态已变化，请返回原应用重试。");
+        if (LCIsGuestRouteEnvelope(url)) {
+            NSString *source;
+            NSURL *decoded = LCDecodeGuestURL(url, &source);
+            if (decoded) {
+                if ([url.absoluteString isEqualToString:NSUserDefaults.lcLaunchURL]) initialURLDelivered = YES;
+            } else {
+                [updated removeObject:action];
+                LCRouteError(@"目标应用状态已变化，请返回原应用重试。");
+            }
+            continue;
+        }
+        NSURL *decoded = nil;
+        BOOL wrapped = LCUnwrapLegacyGuestURL(url, &decoded);
+        NSURL *deliveredURL = wrapped ? decoded : url;
+        if ([deliveredURL isEqual:LCURLFromValue(NSUserDefaults.lcLaunchURL)]) initialURLDelivered = YES;
+        if (wrapped && (!decoded || LCContinueLegacyGuestWebURL(decoded, url, self))) {
+            [updated removeObject:action];
+            continue;
+        }
+        deliveredURL = LCAccessSharedGuestFile(deliveredURL);
+        if (wrapped || deliveredURL != url) {
+            [updated removeObject:action];
+            [updated addObject:[[UIOpenURLAction alloc] initWithURL:deliveredURL]];
+            LCDebugLog(@"GuestURL", @"running-delivery scheme=%@ target=scene", deliveredURL.scheme.lowercaseString);
+        }
     }
     [self lc_guest_scene:scene didReceiveActions:updated fromTransitionContext:context];
 }
@@ -349,19 +559,20 @@ void LCGuestURLRouterInit(void) {
             }
         }
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            // Apps without scenes receive the same cold-start request through their AppDelegate.
             if (initialURLDelivered) return;
-            NSString *source;
-            NSURL *decoded = LCDecodeGuestURL([NSURL URLWithString:NSUserDefaults.lcLaunchURL ?: @""], &source);
+            NSURL *url = LCURLFromValue(NSUserDefaults.lcLaunchURL);
+            NSString *source = nil;
+            NSURL *decoded = nil;
+            if (LCIsGuestRouteEnvelope(url)) {
+                decoded = LCDecodeGuestURL(url, &source);
+            } else {
+                if (LCGuestUsesScenes()) return;
+                if (!LCUnwrapLegacyGuestURL(url, &decoded)) decoded = LCGuestLaunchPayload(url);
+            }
             if (!decoded) return;
             initialURLDelivered = YES;
-            UIApplication *application = UIApplication.sharedApplication;
-            id<UIApplicationDelegate> delegate = application.delegate;
-            if ([delegate respondsToSelector:@selector(application:openURL:options:)]) {
-                [delegate application:application openURL:decoded options:source ? @{UIApplicationOpenURLOptionsSourceApplicationKey: source} : @{}];
-            } else if ([delegate respondsToSelector:@selector(application:openURL:sourceApplication:annotation:)]) {
-                [delegate application:application openURL:decoded sourceApplication:source annotation:NSNull.null];
-            }
+            BOOL handled = LCOpenGuestAppDelegateURL(UIApplication.sharedApplication, LCAccessSharedGuestFile(decoded), source);
+            LCDebugLog(@"GuestURL", @"launch-delivery scheme=%@ target=app-delegate handled=%d", decoded.scheme.lowercaseString, handled);
         }];
         for (NSArray *entry in @[
             @[UIOpenURLContext.class, @"URL", @"lc_guest_URL"],

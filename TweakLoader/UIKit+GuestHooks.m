@@ -5,7 +5,6 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
 
-UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
 
@@ -19,27 +18,6 @@ static void UIKitGuestHooksInit() {
     swizzle(UIApplication.class, @selector(setDelegate:), @selector(hook_setDelegate:));
     swizzle(UIScene.class, @selector(scene:didReceiveActions:fromTransitionContext:), @selector(hook_scene:didReceiveActions:fromTransitionContext:));
     swizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
-    NSInteger LCOrientationLockDirection = [NSUserDefaults.guestAppInfo[@"LCOrientationLock"] integerValue];
-    if(LCOrientationLockDirection != 0 && [UIDevice.currentDevice userInterfaceIdiom] == UIUserInterfaceIdiomPhone) {
-        switch (LCOrientationLockDirection) {
-            case 1:
-                LCOrientationLock = UIInterfaceOrientationLandscapeRight;
-                break;
-            case 2:
-                LCOrientationLock = UIInterfaceOrientationPortrait;
-                break;
-            default:
-                break;
-        }
-        if(!NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
-//            swizzle(UIApplication.class, @selector(_handleDelegateCallbacksWithOptions:isSuspended:restoreState:), @selector(hook__handleDelegateCallbacksWithOptions:isSuspended:restoreState:));
-            swizzle(FBSSceneParameters.class, @selector(initWithXPCDictionary:), @selector(hook_initWithXPCDictionary:));
-            swizzle(UIViewController.class, @selector(__supportedInterfaceOrientations), @selector(hook___supportedInterfaceOrientations));
-            swizzle(UIViewController.class, @selector(shouldAutorotateToInterfaceOrientation:), @selector(hook_shouldAutorotateToInterfaceOrientation:));
-            swizzle(UIWindow.class, @selector(setAutorotates:forceUpdateInterfaceOrientation:), @selector(hook_setAutorotates:forceUpdateInterfaceOrientation:));
-        }
-
-    }
 }
 
 NSString* findDefaultContainerWithBundleId(NSString* bundleId) {
@@ -752,44 +730,7 @@ static NSURL *LCURLFromPayload(id value) {
 }
 @end
 
-@implementation FBSSceneParameters(LiveContainerHook)
-- (instancetype)hook_initWithXPCDictionary:(NSDictionary*)dict {
-
-    FBSSceneParameters* ans = [self hook_initWithXPCDictionary:dict];
-    UIMutableApplicationSceneSettings* settings = [ans.settings mutableCopy];
-    UIMutableApplicationSceneClientSettings* clientSettings = [ans.clientSettings mutableCopy];
-    [settings setInterfaceOrientation:LCOrientationLock];
-    [clientSettings setInterfaceOrientation:LCOrientationLock];
-    ans.settings = settings;
-    ans.clientSettings = clientSettings;
-    return ans;
-}
-@end
-
-
-
-@implementation UIViewController(LiveContainerHook)
-
-- (UIInterfaceOrientationMask)hook___supportedInterfaceOrientations {
-    if(LCOrientationLock == UIInterfaceOrientationLandscapeRight) {
-        return UIInterfaceOrientationMaskLandscape;
-    } else {
-        return UIInterfaceOrientationMaskPortrait;
-    }
-
-}
-
-- (BOOL)hook_shouldAutorotateToInterfaceOrientation:(NSInteger)orientation {
-    return YES;
-}
-
-@end
-
 @implementation UIWindow(hook)
-- (void)hook_setAutorotates:(BOOL)autorotates forceUpdateInterfaceOrientation:(BOOL)force {
-    [self hook_setAutorotates:YES forceUpdateInterfaceOrientation:YES];
-}
-
 - (void)hook_makeKeyAndVisible {
     [self updateWindowScene];
     [self hook_makeKeyAndVisible];
