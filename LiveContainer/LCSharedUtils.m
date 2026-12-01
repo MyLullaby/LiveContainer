@@ -14,16 +14,21 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
 @implementation LCSharedUtils
 
++ (NSURL *)managedKeychainRootForOwner:(NSString *)ownerPath {
+    if (!ownerPath.isAbsolutePath) return nil;
+    NSURL *owner = [NSURL fileURLWithPath:ownerPath isDirectory:YES];
+    return [owner URLByAppendingPathComponent:@"Library/Application Support/LCManagedKeychain" isDirectory:YES];
+}
+
 + (NSURL *)managedKeychainURLForApp:(NSString *)appFolder container:(NSString *)containerID owner:(NSString *)ownerPath {
-    if (!ownerPath.isAbsolutePath || !appFolder.length || !containerID.length) return nil;
+    NSURL *root = [self managedKeychainRootForOwner:ownerPath];
+    if (!root || !appFolder.length || !containerID.length) return nil;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
         @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];
     NSString *app = [appFolder stringByAddingPercentEncodingWithAllowedCharacters:allowed];
     NSString *container = [containerID stringByAddingPercentEncodingWithAllowedCharacters:allowed];
     if (!app.length || !container.length) return nil;
-    NSURL *root = [NSURL fileURLWithPath:ownerPath isDirectory:YES];
-    return [[[root URLByAppendingPathComponent:@"Library/Application Support/LCManagedKeychain" isDirectory:YES]
-        URLByAppendingPathComponent:app isDirectory:YES] URLByAppendingPathComponent:container isDirectory:YES];
+    return [[root URLByAppendingPathComponent:app isDirectory:YES] URLByAppendingPathComponent:container isDirectory:YES];
 }
 
 + (NSString*) teamIdentifier {

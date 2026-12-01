@@ -16,6 +16,7 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
 + (NSString*) teamIdentifier;
 + (NSString *)appGroupID;
 + (NSURL*) appGroupPath;
++ (nullable NSURL *)managedKeychainRootForOwner:(NSString *)ownerPath NS_SWIFT_NAME(managedKeychainRoot(owner:));
 + (nullable NSURL *)managedKeychainURLForApp:(NSString *)appFolder container:(NSString *)containerID owner:(NSString *)ownerPath
     NS_SWIFT_NAME(managedKeychainURL(app:container:owner:));
 + (NSString *)certificatePassword;

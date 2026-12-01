@@ -20676,6 +20676,38 @@
         }
       }
     },
+    "lc.settings.cleanUnusedManagedKeychains" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Clean Up Unused Simulated Keychain Files" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清理未使用的模拟钥匙串文件" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "清理未使用的模擬鑰匙圈檔案" } }
+      }
+    },
+    "lc.settings.cleanUnusedManagedKeychainsConfirm %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Delete the unused simulated keychain files found (%lld)? This does not affect the system keychain." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "找到 %lld 份未使用的模拟钥匙串。确认删除吗？不会影响系统钥匙串。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "找到 %lld 份未使用的模擬鑰匙圈。確定刪除嗎？不會影響系統鑰匙圈。" } }
+      }
+    },
+    "lc.settings.cleanUnusedManagedKeychainsComplete %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unused simulated keychain stores removed: %lld." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已清理 %lld 份未使用的模拟钥匙串。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已清理 %lld 份未使用的模擬鑰匙圈。" } }
+      }
+    },
+    "lc.settings.noUnusedManagedKeychains" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No unused simulated keychain files found." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有找到未使用的模拟钥匙串文件。" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "找不到未使用的模擬鑰匙圈檔案。" } }
+      }
+    },
     "lc.settings.cleanDataFolder" : {
       "extractionState" : "manual",
       "localizations" : {

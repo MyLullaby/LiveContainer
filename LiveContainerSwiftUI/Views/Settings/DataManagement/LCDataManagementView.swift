@@ -19,6 +19,9 @@ struct LCDataManagementView : View {
     
     @StateObject private var appFolderRemovalAlert = YesNoHelper()
     @State private var folderRemoveCount = 0
+    @StateObject private var unusedManagedKeychainAlert = YesNoHelper()
+    @State private var unusedManagedKeychainCount = 0
+    @State private var checkingUnusedManagedKeychains = false
     
     @StateObject private var keyChainRemovalAlert = YesNoHelper()
     @StateObject private var tmpRemovalAlert = YesNoHelper()
@@ -66,6 +69,12 @@ struct LCDataManagementView : View {
                     } label: {
                         Text("lc.settings.cleanDataFolder".loc)
                     }
+                    Button(role: .destructive) {
+                        Task { await cleanUpUnusedManagedKeychains() }
+                    } label: {
+                        Text("lc.settings.cleanUnusedManagedKeychains".loc)
+                    }
+                    .disabled(checkingUnusedManagedKeychains)
                 }
 
                 Button(role:.destructive) {
@@ -161,6 +170,16 @@ struct LCDataManagementView : View {
             }
         } message: {
             Text("lc.settings.cleanKeychainDesc".loc)
+        }
+        .alert("lc.settings.cleanUnusedManagedKeychains".loc, isPresented: $unusedManagedKeychainAlert.show) {
+            Button("lc.common.delete".loc, role: .destructive) {
+                unusedManagedKeychainAlert.close(result: true)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                unusedManagedKeychainAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.settings.cleanUnusedManagedKeychainsConfirm %lld".localizeWithFormat(unusedManagedKeychainCount))
         }
         .alert("lc.settings.cleanTmp".loc, isPresented: $tmpRemovalAlert.show) {
             Button(role: .destructive) {
@@ -262,6 +281,36 @@ struct LCDataManagementView : View {
               errorInfo = status.description
               errorShow = true
           }
+        }
+    }
+
+    @MainActor private func cleanUpUnusedManagedKeychains() async {
+        guard !checkingUnusedManagedKeychains else { return }
+        checkingUnusedManagedKeychains = true
+        defer { checkingUnusedManagedKeychains = false }
+
+        let documents = LCPath.docPath
+        let shared = LCSharedUtils.appGroupPath()?.appendingPathComponent("LiveContainer", isDirectory: true)
+        do {
+            let stores = try await Task.detached(priority: .userInitiated) {
+                try LCUnusedManagedKeychains.scan(documents: documents, shared: shared)
+            }.value
+            guard !stores.isEmpty else {
+                successInfo = "lc.settings.noUnusedManagedKeychains".loc
+                successShow = true
+                return
+            }
+            unusedManagedKeychainCount = stores.count
+            guard await unusedManagedKeychainAlert.open() == true else { return }
+
+            let removed = try await Task.detached(priority: .userInitiated) {
+                try LCUnusedManagedKeychains.remove(stores, documents: documents, shared: shared)
+            }.value
+            successInfo = "lc.settings.cleanUnusedManagedKeychainsComplete %lld".localizeWithFormat(removed)
+            successShow = true
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
     }
 
