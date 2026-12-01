@@ -3,9 +3,14 @@
 
 static UIInterfaceOrientation orientationLock;
 
-@implementation FBSSceneParameters (LCOrientationLock)
-- (instancetype)lc_orientation_initWithXPCDictionary:(NSDictionary *)dictionary __attribute__((objc_method_family(init))) {
-    FBSSceneParameters *parameters = [self lc_orientation_initWithXPCDictionary:dictionary];
+typedef FBSSceneParameters *(*LCSceneParametersInitIMP)(id __attribute__((ns_consumed)), SEL, NSDictionary *) __attribute__((ns_returns_retained));
+static LCSceneParametersInitIMP originalSceneParametersInit;
+
+static FBSSceneParameters *LCSceneParametersInit(id self __attribute__((ns_consumed)), SEL selector,
+                                                NSDictionary *dictionary) __attribute__((ns_returns_retained));
+static FBSSceneParameters *LCSceneParametersInit(id self __attribute__((ns_consumed)), SEL selector,
+                                                NSDictionary *dictionary) {
+    FBSSceneParameters *parameters = originalSceneParametersInit(self, selector, dictionary);
     UIMutableApplicationSceneSettings *settings = [parameters.settings mutableCopy];
     UIMutableApplicationSceneClientSettings *clientSettings = [parameters.clientSettings mutableCopy];
     [settings setInterfaceOrientation:orientationLock];
@@ -14,7 +19,6 @@ static UIInterfaceOrientation orientationLock;
     parameters.clientSettings = clientSettings;
     return parameters;
 }
-@end
 
 @implementation UIViewController (LCOrientationLock)
 - (UIInterfaceOrientationMask)lc_orientation_supportedInterfaceOrientations {
@@ -41,8 +45,14 @@ void LCOrientationLockHooksInit(void) {
     }
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Resolve this private class at runtime so the shared framework can link without it.
+        Class sceneParameters = NSClassFromString(@"FBSSceneParameters");
+        Method sceneInit = class_getInstanceMethod(sceneParameters, NSSelectorFromString(@"initWithXPCDictionary:"));
+        if (sceneInit) {
+            originalSceneParametersInit = (LCSceneParametersInitIMP)method_getImplementation(sceneInit);
+            method_setImplementation(sceneInit, (IMP)LCSceneParametersInit);
+        }
         for (NSArray *entry in @[
-            @[FBSSceneParameters.class, @"initWithXPCDictionary:", @"lc_orientation_initWithXPCDictionary:"],
             @[UIViewController.class, @"__supportedInterfaceOrientations", @"lc_orientation_supportedInterfaceOrientations"],
             @[UIViewController.class, @"shouldAutorotateToInterfaceOrientation:", @"lc_orientation_shouldAutorotateToInterfaceOrientation:"],
             @[UIWindow.class, @"setAutorotates:forceUpdateInterfaceOrientation:", @"lc_orientation_setAutorotates:forceUpdateInterfaceOrientation:"]]) {
