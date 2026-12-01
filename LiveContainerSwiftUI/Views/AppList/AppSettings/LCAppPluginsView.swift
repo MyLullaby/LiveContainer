@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 struct LCAppPluginsView: View {
     @ObservedObject var model: LCAppModel
     @State private var choosingFiles = false
-    @State private var busy = false
+    @State private var pendingAction: String?
     @State private var message: String?
     @State private var inspection: LCAppPlugins.Inspection?
     @State private var removal: [String] = []
@@ -13,6 +13,8 @@ struct LCAppPluginsView: View {
     @State private var classifications: [String: Bool] = [:]
     @State private var classificationChanged = false
     @State private var importOptions = LCPluginPreparation.Options()
+
+    private var busy: Bool { pendingAction != nil }
 
     var body: some View {
         List {
@@ -47,7 +49,7 @@ struct LCAppPluginsView: View {
                 Button(classificationChanged ? "确认并隐藏插件（有未保存修改）" : "确认并隐藏插件", systemImage: "checkmark.shield") { confirmVisibility() }
                     .disabled(inspection == nil)
                 Button("导入插件", systemImage: "square.and.arrow.down") { choosingFiles = true }
-                Button("刷新列表", systemImage: "arrow.clockwise") { reload() }
+                Button("刷新列表", systemImage: "arrow.clockwise") { refreshList() }
                 Button("移除全部插件", role: .destructive) {
                     do {
                         let bundle = URL(fileURLWithPath: model.appInfo.bundlePath())
@@ -60,14 +62,18 @@ struct LCAppPluginsView: View {
             } footer: {
                 Text("支持 dylib、framework、bundle、deb 和 zip。选项用于本次导入，同名库直接覆盖；签名成功后才替换原 App。")
             }
-            if busy { ProgressView("正在准备插件…") }
         }
         .disabled(busy || model.isAppRunning || model.isSigningInProgress)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let pendingAction {
+                LCPluginUpdateProgressView(model: model, pendingAction: pendingAction)
+            }
+        }
         .navigationTitle("应用插件")
         .onAppear {
             let bundle = URL(fileURLWithPath: model.appInfo.bundlePath())
             if let saved = try? LCPluginPreparation.manifest(in: bundle)?.options { importOptions = saved }
-            reload()
+            refreshList()
         }
         .betterFileImporter(isPresented: $choosingFiles, types: UTType.lcPluginFileTypes, multiple: true) { urls in
             update(importing: urls)
@@ -111,22 +117,36 @@ struct LCAppPluginsView: View {
     private func classify(_ image: LCAppPlugins.Image, asPlugin: Bool) {
         classifications[image.id] = asPlugin
         classificationChanged = true
-        reload()
+        refreshList()
     }
 
     private func confirmVisibility() {
-        do {
-            for container in model.appInfo.containers {
-                if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
-                    throw LCPluginError("请先退出正在运行的应用，再确认隐藏插件。")
-                }
+        guard !busy, !model.isAppRunning, !model.isSigningInProgress else { return }
+        for container in model.appInfo.containers {
+            if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
+                message = "请先退出正在运行的应用，再确认隐藏插件。"
+                return
             }
-            let count = try LCAppPlugins.confirmVisibility(app: model.appInfo, classifications: classifications)
-            model.uiHideLiveContainer = true
-            classificationChanged = false
-            reload()
-            message = "已确认隐藏 \(count) 个插件库，下次启动应用生效。插件仍会正常加载。"
-        } catch { message = error.localizedDescription }
+        }
+        pendingAction = "正在保存插件隐藏设置…"
+        model.isAppRunning = true
+        let app = LCAppPlugins.AppSnapshot(model.appInfo)
+        let draft = classifications
+        Task { @MainActor in
+            defer { pendingAction = nil; model.isAppRunning = false }
+            do {
+                let count = try await Task.detached(priority: .userInitiated) {
+                    try LCAppPlugins.confirmVisibility(app: app, classifications: draft)
+                }.value
+                model.uiHideLiveContainer = true
+                classificationChanged = false
+                pendingAction = "正在更新插件列表…"
+                await reload()
+                if message == nil {
+                    message = "已确认隐藏 \(count) 个插件库，下次启动应用生效。插件仍会正常加载。"
+                }
+            } catch { message = error.localizedDescription }
+        }
     }
 
     private func removalPath(_ image: String) -> String {
@@ -137,14 +157,30 @@ struct LCAppPluginsView: View {
         return image
     }
 
-    private func reload() {
-        launchDiagnostic = NSDictionary(contentsOfFile: URL(fileURLWithPath: model.appInfo.bundlePath()).appendingPathComponent("LCPluginLaunch.plist").path) as? [String: Any] ?? [:]
-        inspection = nil
-        do {
-            if !classificationChanged { classifications = try LCAppPlugins.savedClassifications(app: model.appInfo) }
-            inspection = try LCAppPlugins.inspect(app: model.appInfo, classifications: classifications)
+    private func refreshList() {
+        guard !busy else { return }
+        pendingAction = "正在扫描插件…"
+        Task { @MainActor in
+            defer { pendingAction = nil }
+            await reload()
         }
-        catch { message = error.localizedDescription }
+    }
+
+    @MainActor private func reload() async {
+        let app = LCAppPlugins.AppSnapshot(model.appInfo)
+        let draft = classificationChanged ? classifications : nil
+        launchDiagnostic = NSDictionary(contentsOfFile: app.bundle.appendingPathComponent("LCPluginLaunch.plist").path) as? [String: Any] ?? [:]
+        do {
+            let (saved, result) = try await Task.detached(priority: .userInitiated) {
+                let saved = try draft ?? LCAppPlugins.savedClassifications(app: app)
+                return (saved, try LCAppPlugins.inspect(app: app, classifications: saved))
+            }.value
+            classifications = saved
+            inspection = result
+        } catch {
+            inspection = nil
+            message = error.localizedDescription
+        }
     }
 
     private func launchStageDescription(_ stage: String) -> String {
@@ -161,13 +197,47 @@ struct LCAppPluginsView: View {
     }
 
     private func update(importing urls: [URL] = [], removing paths: [String] = []) {
-        busy = true
+        guard !busy else { return }
+        pendingAction = "正在准备插件…"
         let options = urls.isEmpty ? nil : importOptions
         Task { @MainActor in
-            defer { busy = false; reload() }
-            do { try await model.updatePlugins(importing: urls, removing: paths, options: options) }
-            catch { message = "\(error.localizedDescription)\n原 App 未被替换，请调整文件后重新导入或移除。" }
+            defer { pendingAction = nil }
+            do {
+                try await model.updatePlugins(importing: urls, removing: paths, options: options)
+                pendingAction = "正在更新插件列表…"
+                await reload()
+            } catch { message = "\(error.localizedDescription)\n原 App 未被替换，请调整文件后重新导入或移除。" }
         }
+    }
+}
+
+struct LCPluginUpdateProgressView: View {
+    @ObservedObject var model: LCAppModel
+    let pendingAction: String
+
+    private var title: String {
+        switch model.pluginUpdatePhase {
+        case .preparing: return "正在准备插件…"
+        case .signing: return "正在重新签名 App…"
+        case .applying: return "正在应用插件更改…"
+        case nil: return pendingAction
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.pluginUpdatePhase == .signing && model.isSigningInProgress {
+                ProgressView(value: model.signProgress) { Text(title) }
+            } else {
+                ProgressView { Text(title) }
+            }
+        }
+        .progressViewStyle(.linear)
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.regularMaterial)
     }
 }
 

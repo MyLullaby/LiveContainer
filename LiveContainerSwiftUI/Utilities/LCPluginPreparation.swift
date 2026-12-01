@@ -3,11 +3,11 @@
 import Foundation
 
 struct LCPluginPreparation {
-    enum LoadPath: String, Codable, CaseIterable {
+    enum LoadPath: String, Codable, CaseIterable, Sendable {
         case automatic, rpath, executable, loader
     }
 
-    struct Options: Codable {
+    struct Options: Codable, Sendable {
         var loadPath: LoadPath = .automatic
         var installAtRoot = false
         var weak = true
@@ -74,18 +74,23 @@ struct LCPluginPreparation {
     }
 
     // Modify a disposable copy; only publish it after signing succeeds.
-    static func stage(app: LCAppInfo, importing urls: [URL] = [], removing paths: [String] = [], inheriting oldApp: LCAppInfo? = nil, options requestedOptions: Options? = nil) throws -> URL {
+    static func stage(app: LCAppInfo, inheriting oldApp: LCAppInfo) throws -> URL {
+        try stage(app: LCAppPlugins.AppSnapshot(app), is32bit: app.is32bit, inheriting: URL(fileURLWithPath: oldApp.bundlePath()))
+    }
+
+    static func stage(app: LCAppPlugins.AppSnapshot, is32bit: Bool, importing urls: [URL] = [], removing paths: [String] = [],
+                      inheriting oldAppBundle: URL? = nil, options requestedOptions: Options? = nil) throws -> URL {
         let fm = FileManager.default
-        let bundle = URL(fileURLWithPath: app.bundlePath()).resolvingSymlinksInPath()
+        let bundle = app.bundle.resolvingSymlinksInPath()
         let previous = try manifest(in: bundle)
-        let migrateTweakLoader = !urls.isEmpty || oldApp != nil
+        let migrateTweakLoader = !urls.isEmpty || oldAppBundle != nil
         let tweakLoaderName = LCPluginMachO.tweakLoaderName
         var options = requestedOptions ?? previous?.options ?? Options()
         var items: [(url: URL, path: String)] = []
         var pathRedirects = loadPathRedirects(in: bundle)
         var newRedirects: [String: String] = [:]
-        if let oldApp {
-            let oldBundle = URL(fileURLWithPath: oldApp.bundlePath()).resolvingSymlinksInPath()
+        if let oldAppBundle {
+            let oldBundle = oldAppBundle.resolvingSymlinksInPath()
             let oldManifest = try manifest(in: oldBundle)
             let oldRedirects = loadPathRedirects(in: oldBundle)
             if requestedOptions == nil, let oldManifest {
@@ -112,7 +117,7 @@ struct LCPluginPreparation {
                 newRedirects[key] = target
             }
         }
-        guard !app.is32bit else { throw LCPluginError("直接注入插件暂不支持 32 位 Guest。") }
+        guard !is32bit else { throw LCPluginError("直接注入插件暂不支持 32 位 Guest。") }
         let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: bundle.appendingPathComponent("Info.plist")), format: nil) as? [String: Any]
         guard let executable = info?["CFBundleExecutable"] as? String, !executable.isEmpty,
               executable == (executable as NSString).lastPathComponent else { throw LCPluginError("主程序文件名无效。") }

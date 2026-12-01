@@ -10,12 +10,16 @@ protocol LCAppModelDelegate {
 }
 
 class LCAppModel: ObservableObject, Hashable {
+    enum PluginUpdatePhase: Equatable {
+        case preparing, signing, applying
+    }
     
     @Published var appInfo : LCAppInfo
     
     @Published var isAppRunning = false
     @Published var isSigningInProgress = false
     @Published var signProgress = 0.0
+    @Published private(set) var pluginUpdatePhase: PluginUpdatePhase?
     private var observer : NSKeyValueObservation?
     
     @Published var uiIsJITNeeded : Bool {
@@ -459,16 +463,31 @@ class LCAppModel: ObservableObject, Hashable {
             }
         }
         isAppRunning = true
-        defer { isAppRunning = false }
-        let staged = try LCPluginPreparation.stage(app: appInfo, importing: urls, removing: paths, options: options)
-        defer { try? FileManager.default.removeItem(at: staged) }
+        pluginUpdatePhase = .preparing
+        defer {
+            pluginUpdatePhase = nil
+            isAppRunning = false
+        }
+        let app = LCAppPlugins.AppSnapshot(appInfo)
+        let is32bit = appInfo.is32bit
+        let staged = try await Task.detached(priority: .userInitiated) {
+            try LCPluginPreparation.stage(app: app, is32bit: is32bit, importing: urls, removing: paths, options: options)
+        }.value
+        defer {
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: staged) }
+        }
         guard let stagedInfo = LCAppInfo(bundlePath: staged.path) else { throw LCPluginError("无法读取修改后的应用。") }
         stagedInfo.info()["LCPatchRevision"] = -1
         stagedInfo.info().removeObject(forKey: "LCPluginsDisabled")
         stagedInfo.save()
+        signProgress = 0
+        pluginUpdatePhase = .signing
         try await signApp(stagedInfo, force: true)
-        let bundle = URL(fileURLWithPath: appInfo.bundlePath())
-        try LCPluginPreparation.commit(staged: staged, to: bundle)
+        pluginUpdatePhase = .applying
+        let bundle = app.bundle
+        try await Task.detached(priority: .userInitiated) {
+            try LCPluginPreparation.commit(staged: staged, to: bundle)
+        }.value
         guard let updatedInfo = LCAppInfo(bundlePath: bundle.path) else { throw LCPluginError("无法读取修改后的应用。") }
         updatedInfo.relativeBundlePath = appInfo.relativeBundlePath
         updatedInfo.isShared = appInfo.isShared

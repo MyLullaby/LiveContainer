@@ -86,9 +86,13 @@ struct LCPluginImportView: View {
                 if let target {
                     NavigationLink("查看插件列表") { LCAppPluginsView(model: target) }
                 }
-                if busy { ProgressView("正在导入并准备插件…") }
             }
             .disabled(busy)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if busy, let target {
+                    LCPluginUpdateProgressView(model: target, pendingAction: "正在准备插件…")
+                }
+            }
             .navigationTitle("导入插件")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("lc.common.close".loc) { dismiss() }.disabled(busy) } }
             .alert("插件导入", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -99,7 +103,9 @@ struct LCPluginImportView: View {
     }
 
     private func importInto(_ app: LCAppModel) {
+        guard !busy else { return }
         busy = true
+        target = nil
         Task { @MainActor in
             defer { busy = false }
             do {

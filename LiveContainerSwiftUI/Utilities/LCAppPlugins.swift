@@ -1,7 +1,17 @@
 import Foundation
 
 enum LCAppPlugins {
-    struct Image: Identifiable {
+    struct AppSnapshot: Sendable {
+        let bundle: URL
+        let legacyClassifications: [String: Bool]
+
+        init(_ app: LCAppInfo) {
+            bundle = URL(fileURLWithPath: app.bundlePath())
+            legacyClassifications = app.info()[LCAppPlugins.classificationKey] as? [String: Bool] ?? [:]
+        }
+    }
+
+    struct Image: Identifiable, Sendable {
         let id: String
         let managed: Bool
         let linked: Bool
@@ -9,11 +19,11 @@ enum LCAppPlugins {
         let isPlugin: Bool
     }
 
-    struct Inspection {
+    struct Inspection: Sendable {
         let images: [Image]
         let references: [Reference]
     }
-    struct Reference: Hashable {
+    struct Reference: Hashable, Sendable {
         let loader: String
         let load: String
         let target: String
@@ -22,9 +32,9 @@ enum LCAppPlugins {
     static let classificationKey = "LCPluginClassifications"
     static let visibilityFile = "LCPluginVisibility.plist"
 
-    static func inspect(app: LCAppInfo, classifications draft: [String: Bool]? = nil) throws -> Inspection {
+    static func inspect(app: AppSnapshot, classifications draft: [String: Bool]? = nil) throws -> Inspection {
         let fm = FileManager.default
-        let bundle = URL(fileURLWithPath: app.bundlePath()).resolvingSymlinksInPath()
+        let bundle = app.bundle.resolvingSymlinksInPath()
         let manifest = try LCPluginPreparation.manifest(in: bundle)
         let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: bundle.appendingPathComponent("Info.plist")), format: nil) as? [String: Any]
         guard let executable = info?["CFBundleExecutable"] as? String,
@@ -102,10 +112,10 @@ enum LCAppPlugins {
         return Inspection(images: images, references: references.sorted { ($0.loader, $0.load, $0.target) < ($1.loader, $1.load, $1.target) })
     }
 
-    static func savedClassifications(app: LCAppInfo) throws -> [String: Bool] {
-        let url = URL(fileURLWithPath: app.bundlePath()).appendingPathComponent(visibilityFile)
+    static func savedClassifications(app: AppSnapshot) throws -> [String: Bool] {
+        let url = app.bundle.appendingPathComponent(visibilityFile)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return app.info()[classificationKey] as? [String: Bool] ?? [:]
+            return app.legacyClassifications
         }
         guard let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any],
               let classifications = saved["classifications"] as? [String: Bool] else {
@@ -114,11 +124,11 @@ enum LCAppPlugins {
         return classifications
     }
 
-    static func confirmVisibility(app: LCAppInfo, classifications: [String: Bool]) throws -> Int {
+    static func confirmVisibility(app: AppSnapshot, classifications: [String: Bool]) throws -> Int {
         let inspection = try inspect(app: app, classifications: classifications)
         let images = inspection.images.filter { $0.isPlugin && $0.exists }.map(\.id)
         let saved: [String: Any] = ["images": images, "classifications": classifications]
-        let url = URL(fileURLWithPath: app.bundlePath()).appendingPathComponent(visibilityFile)
+        let url = app.bundle.appendingPathComponent(visibilityFile)
         try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0).write(to: url, options: .atomic)
         return images.count
     }
