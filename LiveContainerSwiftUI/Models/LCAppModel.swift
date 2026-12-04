@@ -457,7 +457,8 @@ class LCAppModel: ObservableObject, Hashable {
         }
     }
 
-    @MainActor func updatePlugins(importing urls: [URL] = [], removing paths: [String] = [], options: LCPluginPreparation.Options? = nil) async throws {
+    @MainActor func updatePlugins(importing urls: [URL] = [], removing paths: [String] = [], options: LCPluginPreparation.Options? = nil,
+                                  importAction: LCPluginPreparation.ImportAction = .add) async throws {
         guard !(appInfo is BuiltInSideStoreAppInfo), !isAppRunning, !isSigningInProgress else {
             throw LCPluginError("应用正在处理中或不支持修改插件。")
         }
@@ -475,7 +476,8 @@ class LCAppModel: ObservableObject, Hashable {
         let app = LCAppPlugins.AppSnapshot(appInfo)
         let is32bit = appInfo.is32bit
         let staged = try await Task.detached(priority: .userInitiated) {
-            try LCPluginPreparation.stage(app: app, is32bit: is32bit, importing: urls, removing: paths, options: options)
+            try LCPluginPreparation.stage(app: app, is32bit: is32bit, importing: urls, removing: paths, options: options,
+                                          importAction: importAction)
         }.value
         defer {
             Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: staged) }

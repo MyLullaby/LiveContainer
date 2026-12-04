@@ -22,6 +22,7 @@ enum LCAppPlugins {
     struct Inspection: Sendable {
         let images: [Image]
         let references: [Reference]
+        let injectedFiles: [String]
     }
     struct Reference: Hashable, Sendable {
         let loader: String
@@ -109,7 +110,16 @@ enum LCAppPlugins {
                          linked: linked.contains(file), exists: fm.fileExists(atPath: file.path),
                          isPlugin: managed.contains(file) || (classifications[relative] ?? detected.contains(file)))
         }.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
-        return Inspection(images: images, references: references.sorted { ($0.loader, $0.load, $0.target) < ($1.loader, $1.load, $1.target) })
+        return Inspection(images: images, references: references.sorted { ($0.loader, $0.load, $0.target) < ($1.loader, $1.load, $1.target) },
+                          injectedFiles: manifest?.injectedFiles ?? [])
+    }
+
+    static func pluginPath(for image: String) -> String {
+        let components = image.split(separator: "/")
+        if let index = components.firstIndex(where: { $0.lowercased().hasSuffix(".framework") }) {
+            return components[...index].joined(separator: "/")
+        }
+        return image
     }
 
     static func savedClassifications(app: AppSnapshot) throws -> [String: Bool] {

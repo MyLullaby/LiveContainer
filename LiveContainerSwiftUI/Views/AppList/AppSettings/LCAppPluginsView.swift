@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct LCAppPluginsView: View {
     @ObservedObject var model: LCAppModel
     @State private var choosingFiles = false
+    @State private var importRequest: LCPluginImportRequest?
     @State private var pendingAction: String?
     @State private var message: String?
     @State private var inspection: LCAppPlugins.Inspection?
@@ -54,13 +55,13 @@ struct LCAppPluginsView: View {
                     do {
                         let bundle = URL(fileURLWithPath: model.appInfo.bundlePath())
                         let resources = try LCPluginPreparation.manifest(in: bundle)?.injectedFiles ?? []
-                        removal = Array(Set(resources + (inspection?.images.filter { $0.isPlugin && $0.exists }.map { removalPath($0.id) } ?? []))).sorted()
+                        removal = Array(Set(resources + (inspection?.images.filter { $0.isPlugin && $0.exists }.map { LCAppPlugins.pluginPath(for: $0.id) } ?? []))).sorted()
                         if removal.isEmpty { message = "没有可移除的插件。" }
                         else { confirmingRemoval = true }
                     } catch { message = error.localizedDescription }
                 }
             } footer: {
-                Text("支持 dylib、framework、bundle、deb 和 zip。选项用于本次导入，同名库直接覆盖；签名成功后才替换原 App。")
+                Text("支持 dylib、framework、bundle、deb 和 zip。选取文件后可以添加新插件，或选择要替换的旧插件。")
             }
         }
         .disabled(busy || model.isAppRunning || model.isSigningInProgress)
@@ -76,8 +77,21 @@ struct LCAppPluginsView: View {
             refreshList()
         }
         .betterFileImporter(isPresented: $choosingFiles, types: UTType.lcPluginFileTypes, multiple: true) { urls in
-            update(importing: urls)
+            do { importRequest = try LCPluginImportRequest(files: urls, resolveShareBookmark: false) }
+            catch { message = error.localizedDescription }
         } onDismiss: { choosingFiles = false }
+        .sheet(item: $importRequest, onDismiss: { refreshList() }) { request in
+            NavigationView {
+                LCPluginImportTargetView(request: request, app: model, options: importOptions)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("lc.common.close".loc) { importRequest = nil }
+                                .disabled(model.isAppRunning || model.isSigningInProgress)
+                        }
+                    }
+            }
+            .navigationViewStyle(.stack)
+        }
         .alert("插件处理", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("lc.common.ok".loc) { message = nil }
         } message: { Text(message ?? "") }
@@ -95,7 +109,7 @@ struct LCAppPluginsView: View {
                 Spacer()
                 if image.isPlugin {
                     Button(role: .destructive) {
-                        removal = [removalPath(image.id)]
+                    removal = [LCAppPlugins.pluginPath(for: image.id)]
                         confirmingRemoval = true
                     } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).accessibilityLabel("移除 \(image.id)")
@@ -149,14 +163,6 @@ struct LCAppPluginsView: View {
         }
     }
 
-    private func removalPath(_ image: String) -> String {
-        let components = image.split(separator: "/").map(String.init)
-        if let index = components.firstIndex(where: { $0.lowercased().hasSuffix(".framework") }) {
-            return components[...index].joined(separator: "/")
-        }
-        return image
-    }
-
     private func refreshList() {
         guard !busy else { return }
         pendingAction = "正在扫描插件…"
@@ -196,14 +202,13 @@ struct LCAppPluginsView: View {
         }
     }
 
-    private func update(importing urls: [URL] = [], removing paths: [String] = []) {
+    private func update(removing paths: [String]) {
         guard !busy else { return }
         pendingAction = "正在准备插件…"
-        let options = urls.isEmpty ? nil : importOptions
         Task { @MainActor in
             defer { pendingAction = nil }
             do {
-                try await model.updatePlugins(importing: urls, removing: paths, options: options)
+                try await model.updatePlugins(removing: paths)
                 pendingAction = "正在更新插件列表…"
                 await reload()
             } catch { message = "\(error.localizedDescription)\n原 App 未被替换，请调整文件后重新导入或移除。" }

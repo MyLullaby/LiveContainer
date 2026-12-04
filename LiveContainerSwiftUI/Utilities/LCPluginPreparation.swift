@@ -15,6 +15,11 @@ struct LCPluginPreparation {
         var replaceSubstrateWithElleKit = false
     }
 
+    enum ImportAction: Sendable {
+        case add
+        case replace(Set<String>)
+    }
+
     struct Manifest: Codable {
         let revision: Int
         let executable: String
@@ -38,6 +43,24 @@ struct LCPluginPreparation {
         let url = bundle.appendingPathComponent(manifestName)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: url))
+    }
+
+    static func replacementPaths(for app: LCAppPlugins.AppSnapshot) throws -> [String] {
+        let bundle = app.bundle.resolvingSymlinksInPath()
+        let inspection = try LCAppPlugins.inspect(app: app)
+        return try replacementPaths(in: bundle, inspection: inspection).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    private static func replacementPaths(in bundle: URL, inspection: LCAppPlugins.Inspection) throws -> Set<String> {
+        let libraries = inspection.images.filter { $0.isPlugin && $0.exists }.map { LCAppPlugins.pluginPath(for: $0.id) }
+        return try Set(libraries + inspection.injectedFiles).filter { path in
+            let file = try contained(path, in: bundle)
+            return file.lastPathComponent != LCPluginMachO.tweakLoaderName &&
+                ["dylib", "framework", "bundle"].contains(file.pathExtension.lowercased()) &&
+                FileManager.default.fileExists(atPath: file.path)
+        }
     }
 
     private static func loadPathRedirects(in bundle: URL) -> [String: String] {
@@ -79,7 +102,8 @@ struct LCPluginPreparation {
     }
 
     static func stage(app: LCAppPlugins.AppSnapshot, is32bit: Bool, importing urls: [URL] = [], removing paths: [String] = [],
-                      inheriting oldAppBundle: URL? = nil, options requestedOptions: Options? = nil) throws -> URL {
+                      inheriting oldAppBundle: URL? = nil, options requestedOptions: Options? = nil,
+                      importAction: ImportAction = .add) throws -> URL {
         let fm = FileManager.default
         let bundle = app.bundle.resolvingSymlinksInPath()
         let previous = try manifest(in: bundle)
@@ -160,18 +184,37 @@ struct LCPluginPreparation {
                 for (key, target) in redirectsForItem(item, destinationRelative: path, archiveRoot: isArchive ? package : nil) {
                     newRedirects[key] = target
                 }
-                if ext == "dylib" {
-                    let otherPath = (atRoot ? "Frameworks/" : "") + item.lastPathComponent
-                    if previous?.injectedFiles.contains(otherPath) == true { removalPaths.append(otherPath) }
-                }
             }
+        }
+        let replacements: Set<String>
+        switch importAction {
+        case .add:
+            replacements = []
+        case .replace(let selection):
+            guard !urls.isEmpty, !selection.isEmpty, try selection.isSubset(of: replacementPaths(in: bundle, inspection: inspection)) else {
+                throw LCPluginError("所选插件已不存在或不能替换，请重新选择。")
+            }
+            replacements = selection
+            removalPaths.append(contentsOf: selection.subtracting(items.map { $0.path }))
         }
         var destinations = Set<String>()
         for (item, path) in items {
             guard destinations.insert(path.lowercased()).inserted else { throw LCPluginError("插件包包含重名文件：\(item.lastPathComponent)") }
             _ = try regularFiles(in: item)
+            guard !urls.isEmpty else { continue }
+            var checkedPaths = [path]
+            if item.pathExtension.lowercased() == "dylib" {
+                checkedPaths.append(path.hasPrefix("Frameworks/") ? item.lastPathComponent : "Frameworks/" + item.lastPathComponent)
+            }
+            for checkedPath in checkedPaths where !replacements.contains(checkedPath) {
+                let file = try contained(checkedPath, in: bundle)
+                guard !fm.fileExists(atPath: file.path), (try? fm.destinationOfSymbolicLink(atPath: file.path)) == nil else {
+                    throw LCPluginError("已存在 \(checkedPath)。请在替换列表中选中它，或更换要导入的文件。")
+                }
+            }
         }
         removalPaths = Array(Set(removalPaths)).sorted()
+        let changedPaths = Set(removalPaths).union(replacements)
         let staged = bundle.deletingLastPathComponent().appendingPathComponent(".LCPlugin-\(UUID().uuidString)")
         do {
             try fm.copyItem(at: bundle, to: staged)
@@ -187,6 +230,7 @@ struct LCPluginPreparation {
             let executables = [main] + extensions
             let executablePaths = Set(executables.map { String($0.path.dropFirst(staged.path.count + 1)) })
             var removedLoads: [String: Set<String>] = [:]
+            var renamedReplacementLoaders = Set<String>()
             if !removalPaths.isEmpty {
                 guard removalPaths.allSatisfy({ path in
                     previous?.injectedFiles.contains(path) == true || inspection.images.contains { $0.id == path || $0.id.hasPrefix(path + "/") }
@@ -195,7 +239,10 @@ struct LCPluginPreparation {
                 for reference in inspection.references where removalPaths.contains(where: { reference.target == $0 || reference.target.hasPrefix($0 + "/") }) {
                     if executablePaths.contains(reference.loader) {
                         removedLoads[reference.loader, default: []].insert(reference.load)
-                    } else if !removalPaths.contains(where: { reference.loader == $0 || reference.loader.hasPrefix($0 + "/") }) {
+                        if replacements.contains(where: { reference.target == $0 || reference.target.hasPrefix($0 + "/") }) {
+                            renamedReplacementLoaders.insert(reference.loader)
+                        }
+                    } else if !changedPaths.contains(where: { reference.loader == $0 || reference.loader.hasPrefix($0 + "/") }) {
                         throw LCPluginError("\(reference.loader) 仍依赖 \(reference.target)，请先移除依赖它的插件。")
                     }
                 }
@@ -242,6 +289,16 @@ struct LCPluginPreparation {
                 if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
                 images.removeAll { $0 == relative || $0.hasPrefix(relative + "/") }
                 try fm.copyItem(at: item, to: destination)
+                if replacements.contains(relative) {
+                    for reference in inspection.references where reference.target == relative || reference.target.hasPrefix(relative + "/") {
+                        if fm.fileExists(atPath: try contained(reference.target, in: staged).path) { continue }
+                        if executablePaths.contains(reference.loader) {
+                            renamedReplacementLoaders.insert(reference.loader)
+                        } else if !changedPaths.contains(where: { reference.loader == $0 || reference.loader.hasPrefix($0 + "/") }) {
+                            throw LCPluginError("\(reference.loader) 仍依赖新版不再提供的 \(reference.target)，未替换插件。")
+                        }
+                    }
+                }
                 if !injectedFiles.contains(relative) { injectedFiles.append(relative) }
                 if item.pathExtension.lowercased() != "bundle" { binaries.append(try binaryURL(destination)) }
             }
@@ -294,7 +351,9 @@ struct LCPluginPreparation {
                 let relative = String(target.path.dropFirst(staged.path.count + 1))
                 let remove = removedLoads[relative] ?? []
                 let previouslyLinked = previousTargets[relative] ?? []
-                let add = target == main || options.includeExtensions ? addedImages : addedImages.filter(previouslyLinked.contains)
+                // Keep a replacement attached to extensions that loaded the old plugin.
+                let add = target == main || options.includeExtensions || renamedReplacementLoaders.contains(relative)
+                    ? addedImages : addedImages.filter(previouslyLinked.contains)
                 if add.isEmpty && remove.isEmpty && !migrateTweakLoader { continue }
                 do {
                     var macho = try LCPluginMachO(url: target)
