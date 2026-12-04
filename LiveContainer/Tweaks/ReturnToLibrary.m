@@ -61,10 +61,12 @@ void LCReturnToLibraryHooksInit(void) {
     if (!NSUserDefaults.lcGuestAppId) return;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        // Plugin imports belong to the main library even while a guest owns its process.
+        // A share can target the library while a guest owns this process.
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
-            if ([NSUserDefaults.lcAppUrlScheme isEqualToString:@"livecontainer"] &&
-                [NSUserDefaults.lcSharedDefaults stringForKey:@"LCPluginPendingImportURL"].length) {
+            if (!NSUserDefaults.isLiveProcess &&
+                ([LCSharedUtils pendingShareURL] ||
+                 ([NSUserDefaults.lcAppUrlScheme isEqualToString:@"livecontainer"] &&
+                  [NSUserDefaults.lcSharedDefaults stringForKey:@"LCPluginPendingImportURL"].length))) {
                 [LCSharedUtils returnToLibrary];
             }
         }];

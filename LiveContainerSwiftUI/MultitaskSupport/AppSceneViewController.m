@@ -27,10 +27,12 @@
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
+@property(nonatomic, readwrite) BOOL maintenanceStopRequested;
 @end
 
 @implementation AppSceneViewController
 
+static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
 
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
@@ -54,6 +56,8 @@
         return nil;
     }
     _extension.preferredLanguages = @[];
+    if (!LCAppSceneControllers) LCAppSceneControllers = [NSMapTable strongToWeakObjectsMapTable];
+    [LCAppSceneControllers setObject:self forKey:dataUUID];
     
     NSExtensionItem *item = [NSExtensionItem new];
     NSMutableArray* bookmarks = [NSMutableArray array];
@@ -260,6 +264,14 @@
     }
 }
 
++ (BOOL)stopForMaintenanceWithContainer:(NSString *)container {
+    AppSceneViewController *controller = [LCAppSceneControllers objectForKey:container];
+    if (!controller.isAppRunning) return NO;
+    controller.maintenanceStopRequested = YES;
+    [controller terminate];
+    return YES;
+}
+
 - (void)_performActionsForUIScene:(UIScene *)scene withUpdatedFBSScene:(id)fbsScene settingsDiff:(FBSSceneSettingsDiff *)diff fromSettings:(UIApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType {
     if(!self.isAppRunning) {
         [self appTerminationCleanUp];
@@ -357,6 +369,9 @@
     }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([LCAppSceneControllers objectForKey:self.dataUUID] == self) {
+            [LCAppSceneControllers removeObjectForKey:self.dataUUID];
+        }
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
         }

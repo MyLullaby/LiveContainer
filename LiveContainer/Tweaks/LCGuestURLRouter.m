@@ -293,6 +293,12 @@ static NSURL *LCURLFromValue(id value) {
     return nil;
 }
 
+static BOOL LCHandleGuestControlURL(NSURL *url) {
+    return [LCSharedUtils handleGuestStopURL:url] ||
+        ([LCSharedUtils isReturnToLibraryURL:url] &&
+         [LCSharedUtils handleReturnToLibraryURL:url] != LCReturnToLibraryResultNotHandled);
+}
+
 static BOOL LCIsGuestRouteEnvelope(NSURL *url) {
     return [url.scheme.lowercaseString isEqualToString:NSUserDefaults.lcAppUrlScheme.lowercaseString] &&
            [url.host isEqualToString:@"guest-route"];
@@ -319,7 +325,7 @@ static BOOL LCUnwrapLegacyGuestURL(NSURL *url, NSURL **payload) {
     if (launch) {
         if (![bundle isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent]) return NO;
         NSString *targetContainer = container ?: NSUserDefaults.guestAppInfo[@"LCDataUUID"];
-        if (![targetContainer isEqualToString:@(getenv("HOME") ?: "").lastPathComponent]) return NO;
+        if (![LCSharedUtils isCurrentGuestContainer:targetContainer]) return NO;
     }
     NSData *data = encoded.length ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
     NSString *value = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
@@ -424,6 +430,7 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
 - (void)lc_guest_applicationOpenURLAction:(id)action payload:(NSDictionary *)payload origin:(id)origin {
     NSURL *url = LCURLFromValue(payload[UIApplicationLaunchOptionsURLKey]);
     if (!url && [action isKindOfClass:UIOpenURLAction.class]) url = [action url];
+    if (LCHandleGuestControlURL(url)) return;
     if (LCIsGuestRouteEnvelope(url)) {
         NSString *source;
         NSURL *decoded = LCDecodeGuestURL(url, &source);
@@ -453,6 +460,17 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
 - (void)lc_guest_connectScene:(id)scene transitionContext:(UIApplicationSceneTransitionContext *)context {
     NSURL *incoming = LCURLFromValue(context.payload[UIApplicationLaunchOptionsURLKey]);
     if (!incoming) for (id action in context.actions) if ([action isKindOfClass:UIOpenURLAction.class]) { incoming = [action url]; break; }
+    if (LCHandleGuestControlURL(incoming)) {
+        NSMutableDictionary *payload = context.payload.mutableCopy;
+        [payload removeObjectForKey:UIApplicationLaunchOptionsURLKey];
+        context.payload = payload;
+        NSMutableSet *actions = context.actions.mutableCopy;
+        for (id action in context.actions) {
+            if ([action isKindOfClass:UIOpenURLAction.class] && [[action url] isEqual:incoming]) [actions removeObject:action];
+        }
+        context.actions = actions;
+        incoming = nil;
+    }
     NSURL *pending = initialURLDelivered ? nil : LCURLFromValue(NSUserDefaults.lcLaunchURL);
     BOOL usePending = pending && context && (LCGuestUsesScenes() || LCIsGuestRouteEnvelope(pending));
     NSURL *url = usePending ? pending : incoming;
@@ -510,6 +528,10 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
     for (id action in actions) {
         if (![action isKindOfClass:UIOpenURLAction.class]) continue;
         NSURL *url = [action url];
+        if (LCHandleGuestControlURL(url)) {
+            [updated removeObject:action];
+            continue;
+        }
         if (LCIsGuestRouteEnvelope(url)) {
             NSString *source;
             NSURL *decoded = LCDecodeGuestURL(url, &source);

@@ -3,6 +3,7 @@
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
+#include <math.h>
 @import MachO;
 
 extern NSUserDefaults *lcUserDefaults;
@@ -11,6 +12,10 @@ extern NSBundle *lcMainBundle;
 
 NSString* FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
+
+@interface LCSharedUtils ()
++ (void)transitionGuestToLibraryReturningToURL:(NSURL *)returnURL;
+@end
 
 @implementation LCSharedUtils
 
@@ -236,6 +241,80 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
            [url.host isEqualToString:@"return-to-library"];
 }
 
++ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme {
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    if (!defaults || ![[self lcUnorderedUrlSchemes] containsObject:scheme] || ![url.scheme isEqualToString:scheme]) return NO;
+    [defaults setObject:@{@"url": url.absoluteString, @"date": NSDate.date}
+                 forKey:[@"LCSharePendingURL." stringByAppendingString:scheme]];
+    return [defaults synchronize];
+}
+
++ (void)cancelShareURL:(NSURL *)url forHost:(NSString *)scheme {
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    NSString *key = [@"LCSharePendingURL." stringByAppendingString:scheme];
+    if ([[defaults dictionaryForKey:key][@"url"] isEqualToString:url.absoluteString]) [defaults removeObjectForKey:key];
+}
+
++ (NSURL *)pendingShareURL {
+    if (!NSUserDefaults.lcAppUrlScheme.length) return nil;
+    NSDictionary *request = [NSUserDefaults.lcSharedDefaults dictionaryForKey:
+        [@"LCSharePendingURL." stringByAppendingString:NSUserDefaults.lcAppUrlScheme]];
+    NSDate *date = request[@"date"];
+    if (!date || fabs(date.timeIntervalSinceNow) > 30) return nil;
+    NSString *url = request[@"url"];
+    return url ? [NSURL URLWithString:url] : nil;
+}
+
++ (NSURL *)takePendingShareURL {
+    NSURL *url = [self pendingShareURL];
+    if (url) [self cancelShareURL:url forHost:NSUserDefaults.lcAppUrlScheme];
+    return url;
+}
+
++ (NSURL *)guestStopURLForContainer:(NSString *)folderName host:(NSString *)scheme {
+    NSString *source = NSUserDefaults.lcAppUrlScheme;
+    NSArray *schemes = [self lcUnorderedUrlSchemes];
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    if (!defaults || ![schemes containsObject:scheme] || ![schemes containsObject:source]) return nil;
+    NSString *nonce = NSUUID.UUID.UUIDString;
+    [defaults setObject:@{@"container": folderName, @"nonce": nonce, @"source": source, @"date": NSDate.date}
+                 forKey:[@"LCGuestStop." stringByAppendingString:scheme]];
+    if (![defaults synchronize]) return nil;
+    return [NSURL URLWithString:[NSString stringWithFormat:@"%@://stop-guest?%@", scheme, nonce]];
+}
+
++ (NSDictionary<NSString *, NSString *> *)takeGuestStopRequest:(NSURL *)url {
+    if (![url.scheme isEqualToString:NSUserDefaults.lcAppUrlScheme] || ![url.host isEqualToString:@"stop-guest"] ||
+        !url.query.length || ![[NSUUID alloc] initWithUUIDString:url.query]) return nil;
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    NSString *key = [@"LCGuestStop." stringByAppendingString:url.scheme];
+    NSDictionary *request = [defaults dictionaryForKey:key];
+    if (![request[@"nonce"] isEqualToString:url.query]) return nil;
+    [defaults removeObjectForKey:key];
+    [defaults synchronize];
+    NSDate *date = request[@"date"];
+    if (!date || fabs(date.timeIntervalSinceNow) > 15) return nil;
+    NSString *source = request[@"source"];
+    if (![[self lcUnorderedUrlSchemes] containsObject:source]) return nil;
+    return @{@"container": request[@"container"], @"source": source};
+}
+
++ (BOOL)handleGuestStopURL:(NSURL *)url {
+    if (NSUserDefaults.isLiveProcess || ![url.host isEqualToString:@"stop-guest"] ||
+        ![url.scheme isEqualToString:NSUserDefaults.lcAppUrlScheme]) return NO;
+    NSDictionary *request = [self takeGuestStopRequest:url];
+    if (request) {
+        NSURL *returnURL = [NSURL URLWithString:[request[@"source"] stringByAppendingString:@"://resume-guest-maintenance"]];
+        if ([self isCurrentGuestContainer:request[@"container"]]) {
+            [self transitionGuestToLibraryReturningToURL:returnURL];
+        } else {
+            UIApplication *application = [NSClassFromString(@"UIApplication") sharedApplication];
+            [application openURL:returnURL options:@{} completionHandler:nil];
+        }
+    }
+    return YES;
+}
+
 + (LCReturnToLibraryResult)handleReturnToLibraryURL:(NSURL *)url {
     LCDebugLog(@"ReturnToLibrary", @"enter scheme=%@ action=%@ myScheme=%@ myBundle=%@ guest=%@ liveProcess=%d",
           url.scheme, url.host, NSUserDefaults.lcAppUrlScheme,
@@ -278,6 +357,11 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         return LCReturnToLibraryResultShowAppList;
     }
 
+    [self transitionGuestToLibraryReturningToURL:nil];
+    return LCReturnToLibraryResultRestart;
+}
+
++ (void)transitionGuestToLibraryReturningToURL:(NSURL *)returnURL {
     dispatch_async(dispatch_get_main_queue(), ^{
         static BOOL pending;
         if (pending) return;
@@ -320,8 +404,8 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
                 [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
                 [lcUserDefaults setBool:NO forKey:@"LCOpenSideStore"];
                 [lcUserDefaults synchronize];
-                LCDebugLog(@"ReturnToLibrary", @"background callbacks returned; requesting relaunch");
-                [self relaunchWithClassicMode:0 exitHandler:^(BOOL success) {
+                LCDebugLog(@"ReturnToLibrary", @"background callbacks returned; %@", returnURL ? @"stopping guest" : @"requesting relaunch");
+                void (^finish)(BOOL) = ^(BOOL success) {
                     if (!pending || task == UIBackgroundTaskInvalid) return;
                     if (!success) { cancel(); return; }
                     [NSUserDefaults.standardUserDefaults synchronize];
@@ -333,13 +417,22 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
                         LCDebugLog(@"ReturnToLibrary", @"exit method=exit status=0");
                         exit(0);
                     }
-                }];
+                };
+                if (returnURL) finish(YES);
+                else [self relaunchWithClassicMode:0 exitHandler:finish];
             });
         };
         observer = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:application queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             didEnterBackground();
         }];
-        if (application.applicationState == UIApplicationStateBackground) {
+        if (returnURL) {
+            [application openURL:returnURL options:@{} completionHandler:^(BOOL success) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!success) cancel();
+                    else if (application.applicationState == UIApplicationStateBackground) didEnterBackground();
+                });
+            }];
+        } else if (application.applicationState == UIApplicationStateBackground) {
             didEnterBackground();
         } else {
             LCDebugLog(@"ReturnToLibrary", @"requesting real background transition");
@@ -351,7 +444,6 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
             cancel();
         });
     });
-    return LCReturnToLibraryResultRestart;
 }
 
 + (BOOL)launchToGuestAppWithURL:(NSURL *)url {
@@ -428,7 +520,15 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     return errno != ESRCH;
 }
 
-+ (NSString*)getContainerUsingLCSchemeWithFolderName:(NSString*)folderName {
++ (BOOL)isCurrentGuestContainer:(NSString *)folderName {
+    if (!folderName.length || !NSUserDefaults.lcGuestAppId) return NO;
+    NSDictionary *locks = [NSDictionary dictionaryWithContentsOfURL:[self containerLockPath]];
+    NSDictionary *lock = locks[folderName];
+    return [lock isKindOfClass:NSDictionary.class] && ([lock[@"auditToken57"] unsignedLongLongValue] >> 32) == (uint64_t)getpid();
+}
+
++ (NSDictionary *)runningContainerLock:(NSString *)folderName {
+    if (!folderName.length) return nil;
     NSURL* infoPath = [self containerLockPath];
     NSMutableDictionary *info = [NSMutableDictionary dictionaryWithContentsOfFile:infoPath.path];
     if (!info) {
@@ -436,7 +536,7 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     }
     
     NSDictionary* appUsageInfo = info[folderName];
-    if (!appUsageInfo) {
+    if (![appUsageInfo isKindOfClass:NSDictionary.class]) {
         return nil;
     }
     uint64_t val57 = [appUsageInfo[@"auditToken57"] longLongValue];
@@ -446,7 +546,20 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     
     errno = 0;
     csops_audittoken(token.val[5], 0, NULL, 0, &token);
-    return errno==ESRCH ? nil : appUsageInfo[@"runningLC"];
+    return errno==ESRCH ? nil : appUsageInfo;
+}
+
++ (NSString *)getContainerUsingLCSchemeWithFolderName:(NSString *)folderName {
+    return [self runningContainerLock:folderName][@"runningLC"];
+}
+
++ (NSString *)runningShareHostForContainer:(NSString *)folderName {
+    NSDictionary *lock = [self runningContainerLock:folderName];
+    NSString *scheme = lock[@"runningLC"];
+    if ([lock[@"liveProcess"] boolValue] && ![scheme hasSuffix:@".liveprocess"]) {
+        return [scheme stringByAppendingString:@".liveprocess"];
+    }
+    return scheme;
 }
 
 // lc can be something like livecontainer or livecontainer2.liveprocess, such that one LC can jump to another LC hosting the multitask app when user presses run while it's running
@@ -470,10 +583,14 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     }
     info[folderName] = @{
         @"runningLC": lc,
-        @"auditToken57": @(val57)
+        @"auditToken57": @(val57),
+        @"liveProcess": @(NSUserDefaults.isLiveProcess)
     };
     
     info[lc] = @(val57);
+    if (!NSUserDefaults.isLiveProcess) {
+        info[[lc stringByAppendingString:@".standalone"]] = @(val57);
+    }
 
     [info writeBinToFile:infoPath.path atomically:YES];
 }

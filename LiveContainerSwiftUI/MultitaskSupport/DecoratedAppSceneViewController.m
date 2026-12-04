@@ -326,7 +326,7 @@
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
-    BOOL isManual = _isAppTerminationRequested;
+    BOOL isManual = _isAppTerminationRequested || vc.maintenanceStopRequested;
     if(isManual || skipTerminationScreen) {
         
         MultitaskDockManager *dock = [MultitaskDockManager shared];

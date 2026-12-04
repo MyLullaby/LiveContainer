@@ -286,10 +286,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UserDefaults.standard.set(nil, forKey: "webPageToOpen")
                 }
                 
-                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
-                sharedModel.deepLink = nil
-                handleURL(url: link)
-                isViewAppeared = true
+                if sharedModel.selectedTab == .apps, let link = sharedModel.deepLink {
+                    sharedModel.deepLink = nil
+                    handleURL(url: link)
+                    isViewAppeared = true
+                }
+                receivePendingShare()
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
@@ -297,7 +299,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
-        .onForeground { receivePendingPlugin() }
+        .onForeground {
+            receivePendingPlugin()
+            receivePendingShare()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
             if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
@@ -1567,13 +1572,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
         }
-        if let appToReplace {
-            for container in appToReplace.appInfo.containers {
-                if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
-                    throw LCPluginError("应用仍在运行，请退出后再覆盖安装。")
-                }
-            }
-        }
         try fm.createDirectory(at: outputFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let installation = outputFolder.deletingLastPathComponent().appendingPathComponent(".LCInstall-\(UUID().uuidString)")
         try fm.createDirectory(at: installation, withIntermediateDirectories: true)
@@ -1623,7 +1621,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         defer { progressSubscription.cancel() }
         try await installingModel.signApp()
         finalNewApp = installingModel.appInfo
-        if appToReplace != nil {
+        if let appToReplace {
+            guard !appToReplace.isAppRunning && !appToReplace.isSigningInProgress else {
+                throw LCPluginError("应用正在处理中，未覆盖安装。")
+            }
+            appToReplace.isAppRunning = true
+            defer { appToReplace.isAppRunning = false }
+            try await appToReplace.stopGuestsForInstallation()
             try LCPluginPreparation.commit(staged: stagedApp, to: outputFolder)
         } else {
             try fm.moveItem(at: stagedApp, to: outputFolder)
@@ -1885,13 +1889,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil) async {
+    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil,
+                               fromShare: Bool = false, shareStorage: String? = nil) async {
         if bundleId == "" {
             return
         }
         var appFound : LCAppModel? = nil
         var isFoundAppLocked = false
-        for app in sharedModel.apps {
+        let matchesShareStorage: (LCAppModel) -> Bool = { app in
+            shareStorage == nil || shareStorage == (app.uiIsShared ? "shared" : "private")
+        }
+        for app in sharedModel.apps where matchesShareStorage(app) {
             if app.appInfo.relativeBundlePath == bundleId {
                 appFound = app
                 if app.appInfo.isLocked {
@@ -1900,8 +1908,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 break
             }
         }
-        if appFound == nil && !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
-            for app in sharedModel.hiddenApps {
+        if appFound == nil && (fromShare || !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")) {
+            for app in sharedModel.hiddenApps where matchesShareStorage(app) {
                 if app.appInfo.relativeBundlePath == bundleId {
                     appFound = app
                     isFoundAppLocked = true
@@ -1914,7 +1922,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared)
         }
         
-        if isFoundAppLocked && !sharedModel.isHiddenAppUnlocked {
+        if isFoundAppLocked && !fromShare && !sharedModel.isHiddenAppUnlocked {
             do {
                 let result = try await LCUtils.authenticateUser()
                 if !result {
@@ -1934,7 +1942,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         do {
-            try await appFound.runApp(multitask: nil, containerFolderName: container, urlStr: urlStr, forceJIT: forceJIT)
+            if fromShare { appFound.delegate = self }
+            let useExistingMultitaskHost = fromShare && MultitaskManager.isMultitasking()
+            try await appFound.runApp(multitask: useExistingMultitaskHost ? true : nil,
+                                      containerFolderName: container, bundleIdOverride: fromShare && bundleId == "builtinSideStore" ? bundleId : nil,
+                                      urlStr: urlStr, forceJIT: forceJIT, stopMultitaskGuests: fromShare)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -2073,7 +2085,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         UIPasteboard.general.string = errorInfo
     }
     
-    func handleURL(url : URL) {
+    func handleURL(url : URL, fromShare: Bool = false) {
+        if LCSharedUtils.isReturnToLibraryURL(url) {
+            receivePendingShare()
+            return
+        }
         if url.host == "guest-route" {
             Task { @MainActor in
                 do { try await LCGuestURLRouting.open(url, delegate: self) }
@@ -2113,11 +2129,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 var containerName : String? = nil
                 var forceJIT: Bool? = nil
                 var urlStr: String? = nil
+                var shareStorage: String? = nil
                 for queryItem in components.queryItems ?? [] {
                     if queryItem.name == "bundle-name", let bundleId1 = queryItem.value {
                         bundleId = bundleId1
                     } else if queryItem.name == "container-folder-name", let containerName1 = queryItem.value {
                         containerName = containerName1
+                    } else if fromShare && queryItem.name == "storage" {
+                        shareStorage = queryItem.value
                     } else if queryItem.name == "jit", let forceJIT1 = queryItem.value {
                         if forceJIT1 == "true" {
                             forceJIT = true
@@ -2132,7 +2151,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 if let bundleId, bundleId != "ui"{
-                    Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
+                    Task {
+                        await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr,
+                                                    forceJIT: forceJIT, fromShare: fromShare, shareStorage: shareStorage)
+                    }
                 }
             }
         } else if url.host == "import-plugin" {
@@ -2150,7 +2172,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 if let installUrl {
-                    Task { await installFromUrl(urlStr: installUrl) }
+                    if fromShare, let file = URL(string: installUrl), file.isFileURL {
+                        let folder = file.deletingLastPathComponent()
+                        guard let root = LCSharedUtils.appGroupPath(),
+                              folder.deletingLastPathComponent().resolvingSymlinksInPath() ==
+                                  root.appendingPathComponent("Library/Caches/LCSharedIPAInbox").resolvingSymlinksInPath(),
+                              UUID(uuidString: folder.lastPathComponent) != nil else { return }
+                        Task {
+                            defer { try? FileManager.default.removeItem(at: folder) }
+                            await startInstallApp(file)
+                        }
+                    } else {
+                        Task { await installFromUrl(urlStr: installUrl) }
+                    }
                 }
             }
         }
@@ -2178,6 +2212,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
               let url = URL(string: value) else { return }
         LCUtils.appGroupUserDefault.removeObject(forKey: "LCPluginPendingImportURL")
         receivePlugins([url], resolveShareBookmark: true)
+    }
+
+    private func receivePendingShare() {
+        guard let url = LCSharedUtils.takePendingShareURL() else { return }
+        sharedModel.selectedTab = .apps
+        handleURL(url: url, fromShare: true)
     }
     
 }

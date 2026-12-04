@@ -22,11 +22,22 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
 + (NSString *)certificatePassword;
 + (BOOL)launchToGuestAppWithClassicMode:(NSUInteger)classicMode;
 + (BOOL)launchToGuestAppWithURL:(NSURL *)url;
-+ (BOOL)isReturnToLibraryURL:(NSURL *)url;
++ (BOOL)isReturnToLibraryURL:(NSURL *)url NS_SWIFT_NAME(isReturnToLibraryURL(_:));
 + (LCReturnToLibraryResult)returnToLibrary;
 + (LCReturnToLibraryResult)handleReturnToLibraryURL:(NSURL *)url NS_SWIFT_NAME(handleReturnToLibraryURL(_:));
++ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme NS_SWIFT_NAME(queueShareURL(_:forHost:));
++ (void)cancelShareURL:(NSURL *)url forHost:(NSString *)scheme NS_SWIFT_NAME(cancelShareURL(_:forHost:));
++ (nullable NSURL *)pendingShareURL;
++ (nullable NSURL *)takePendingShareURL;
++ (nullable NSURL *)guestStopURLForContainer:(NSString *)folderName host:(NSString *)scheme
+    NS_SWIFT_NAME(guestStopURL(container:host:));
++ (nullable NSDictionary<NSString *, NSString *> *)takeGuestStopRequest:(NSURL *)url NS_SWIFT_NAME(takeGuestStopRequest(_:));
++ (BOOL)handleGuestStopURL:(NSURL *)url;
 + (void)setWebPageUrlForNextLaunch:(NSString*)urlString;
 + (BOOL)isLCSchemeInUse:(NSString*)lc;
++ (BOOL)isCurrentGuestContainer:(NSString *)folderName;
++ (nullable NSString *)runningShareHostForContainer:(NSString *)folderName
+    NS_SWIFT_NAME(runningShareHost(container:));
 + (NSString*)getContainerUsingLCSchemeWithFolderName:(NSString*)folderName;
 + (void)setContainerUsingByLC:(NSString*)lc folderName:(NSString*)folderName auditToken:(uint64_t)val57;
 + (void)moveSharedAppFolderBack;

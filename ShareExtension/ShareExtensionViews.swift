@@ -16,11 +16,7 @@ struct ShareExtensionRootView: View {
                     let suggested = viewModel.suggestedApps()
                     suggestedSection(apps: suggested, showsInstallAction: viewModel.shouldShowInstallAction())
 
-                    let regular = viewModel.regularApps()
-                    let hiddenApps = viewModel.hiddenRegularApps()
-                    let showHiddenUnlockButton = viewModel.shouldShowHiddenUnlockButton()
-
-                    if regular.isEmpty && !showHiddenUnlockButton && !(viewModel.hiddenUnlocked && !hiddenApps.isEmpty) {
+                    if viewModel.allApps.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "app")
                                 .font(.system(size: 28))
@@ -30,11 +26,7 @@ struct ShareExtensionRootView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 32)
                     } else {
-                        appGridSection(title: "lc.tabView.apps".loc, apps: regular, includesHiddenUnlockButton: showHiddenUnlockButton)
-                    }
-
-                    if viewModel.hiddenUnlocked && !hiddenApps.isEmpty {
-                        appGridSection(title: "lc.appList.hiddenApps".loc, apps: hiddenApps)
+                        appGridSection(title: "lc.tabView.apps".loc, apps: viewModel.allApps)
                     }
                 }
                 .padding(.horizontal, 18)
@@ -97,7 +89,7 @@ struct ShareExtensionRootView: View {
         }
     }
 
-    private func appGridSection(title: String, apps: [ShareApp], includesHiddenUnlockButton: Bool = false) -> some View {
+    private func appGridSection(title: String, apps: [ShareApp]) -> some View {
         let regularApps = apps.filter { !$0.isBuiltInSideStore }
         let sideStoreApps = apps.filter { $0.isBuiltInSideStore }
         return VStack(alignment: .leading, spacing: 10) {
@@ -109,9 +101,6 @@ struct ShareExtensionRootView: View {
                 }
                 ForEach(sideStoreApps) { app in
                     ShareAppGridEntry(app: app, viewModel: viewModel, extensionContext: extensionContext)
-                }
-                if includesHiddenUnlockButton {
-                    ShareHiddenUnlockGridEntry(viewModel: viewModel)
                 }
             }
         }
@@ -135,31 +124,6 @@ private struct ShareSuggestedPlaceholderLabel: View {
         }
         .frame(width: 64)
         .accessibilityHidden(true)
-    }
-}
-
-private struct ShareHiddenUnlockGridEntry: View {
-    @ObservedObject var viewModel: ShareExtensionViewModel
-
-    var body: some View {
-        Button {
-            Task { await viewModel.unlockHiddenApps() }
-        } label: {
-            VStack(spacing: 7) {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 26, weight: .semibold))
-                    .frame(width: 52, height: 52)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
-                Text(" ")
-                    .font(.caption)
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-                    .frame(width: 64, height: 32, alignment: .top)
-            }
-            .frame(width: 64)
-        }
-        .buttonStyle(.plain)
     }
 }
 

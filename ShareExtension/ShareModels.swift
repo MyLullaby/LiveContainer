@@ -82,7 +82,6 @@ struct ShareApp: Identifiable, Hashable {
     let isShared: Bool
     let isHidden: Bool
     let isLocked: Bool
-    let isJITNeeded: Bool
     let containers: [ShareContainer]
     let iconURL: URL?
     let lastLaunched: Date?
@@ -91,15 +90,6 @@ struct ShareApp: Identifiable, Hashable {
 
     var primaryContainer: ShareContainer? {
         containers.first
-    }
-}
-
-struct ShareLaunchItem: Identifiable, Hashable {
-    let app: ShareApp
-    let container: ShareContainer
-
-    var id: String {
-        "\(app.id)|\(container.id)"
     }
 }
 

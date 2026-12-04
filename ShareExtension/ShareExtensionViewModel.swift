@@ -6,14 +6,11 @@ import UIKit
 @MainActor
 final class ShareExtensionViewModel: ObservableObject {
     @Published var payload = SharePayload()
-    @Published var visibleApps: [ShareApp] = []
-    @Published var hiddenApps: [ShareApp] = []
+    @Published private(set) var allApps: [ShareApp] = []
     @Published var recommendedBundleIDs: [String] = []
-    @Published var hiddenUnlocked = false
     @Published var isLaunching = false
     @Published var errorMessage: String?
 
-    var allApps: [ShareApp] = []
     var sharedDefaults: UserDefaults?
     var privateDocURL: URL?
     var privateDocAccessing = false
@@ -63,20 +60,7 @@ final class ShareExtensionViewModel: ObservableObject {
         currentContext?.cancelRequest(withError: ShareExtensionError("Cancelled"))
     }
 
-    func unlockHiddenApps() async {
-        do {
-            guard try await Self.authenticateUser() else {
-                return
-            }
-            hiddenUnlocked = true
-            rebuildVisibleApps()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     func recommendedApps() -> [ShareApp] {
-        let candidates = hiddenUnlocked ? visibleApps + hiddenApps : visibleApps
         guard !recommendedBundleIDs.isEmpty else {
             return []
         }
@@ -88,7 +72,7 @@ final class ShareExtensionViewModel: ObservableObject {
                 rank[normalizedID] = rank.count
             }
         }
-        return candidates
+        return allApps
             .filter { rank[$0.bundleIdentifier.lowercased()] != nil }
             .sorted { (rank[$0.bundleIdentifier.lowercased()] ?? Int.max) < (rank[$1.bundleIdentifier.lowercased()] ?? Int.max) }
     }
@@ -96,23 +80,11 @@ final class ShareExtensionViewModel: ObservableObject {
     func suggestedApps() -> [ShareApp] {
         var apps = recommendedApps()
         if shouldShowInstallAction(),
-           let sideStoreApp = visibleApps.first(where: { $0.isBuiltInSideStore }),
+           let sideStoreApp = allApps.first(where: { $0.isBuiltInSideStore }),
            !apps.contains(where: { $0.id == sideStoreApp.id }) {
             apps.append(sideStoreApp)
         }
         return apps
-    }
-
-    func regularApps() -> [ShareApp] {
-        visibleApps
-    }
-
-    func hiddenRegularApps() -> [ShareApp] {
-        hiddenApps
-    }
-
-    func shouldShowHiddenUnlockButton() -> Bool {
-        !hiddenUnlocked && !hiddenApps.isEmpty && !(sharedDefaults?.bool(forKey: "LCStrictHiding") ?? false)
     }
 
     private func refreshRecommendation(for url: URL) async {
@@ -164,14 +136,7 @@ final class ShareExtensionViewModel: ObservableObject {
             apps.append(builtInSideStore)
         }
 
-        allApps = apps
-        rebuildVisibleApps()
-    }
-
-    func rebuildVisibleApps() {
-        let sorted = sortApps(allApps)
-        visibleApps = sorted.filter { !$0.isHidden }
-        hiddenApps = sorted.filter { $0.isHidden }
+        allApps = sortApps(apps)
     }
 
     private func sortApps(_ apps: [ShareApp]) -> [ShareApp] {
@@ -281,10 +246,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
         let containers = loadContainers(appInfo: appInfo, root: root, isShared: isShared)
         let usableContainers = containers.isEmpty ? fallbackContainers(appInfo: appInfo, root: root, isShared: isShared) : containers
-        guard !usableContainers.isEmpty else {
-            return nil
-        }
-
         return ShareApp(
             id: "\(isShared ? "shared" : "private")|\(relativeBundlePath)",
             relativeBundlePath: relativeBundlePath,
@@ -293,7 +254,6 @@ final class ShareExtensionViewModel: ObservableObject {
             isShared: isShared,
             isHidden: appInfo["isHidden"] as? Bool ?? false,
             isLocked: appInfo["isLocked"] as? Bool ?? false,
-            isJITNeeded: appInfo["isJITNeeded"] as? Bool ?? false,
             containers: usableContainers,
             iconURL: iconURL(for: appURL),
             lastLaunched: appInfo["lastLaunched"] as? Date,
@@ -326,7 +286,6 @@ final class ShareExtensionViewModel: ObservableObject {
             isShared: false,
             isHidden: false,
             isLocked: false,
-            isJITNeeded: false,
             containers: [container],
             iconURL: builtInSideStoreIconURL(),
             lastLaunched: nil,
@@ -407,14 +366,10 @@ final class ShareExtensionViewModel: ObservableObject {
     }
     
     func launch(app: ShareApp, context: NSExtensionContext?) async {
-        guard let container = app.primaryContainer else {
-            errorMessage = "lc.shareExtension.error.noContainer".loc
-            return
-        }
-        await launch(app: app, container: container, context: context)
+        await launch(app: app, container: app.primaryContainer, context: context)
     }
 
-    func launch(app: ShareApp, container: ShareContainer, context: NSExtensionContext?) async {
+    func launch(app: ShareApp, container: ShareContainer?, context: NSExtensionContext?) async {
         if isLaunching {
             return
         }
@@ -422,7 +377,7 @@ final class ShareExtensionViewModel: ObservableObject {
         defer { isLaunching = false }
 
         do {
-            if (app.isLocked || app.isHidden) && !hiddenUnlocked {
+            if app.isLocked || app.isHidden {
                 guard try await Self.authenticateUser() else {
                     return
                 }
@@ -433,13 +388,34 @@ final class ShareExtensionViewModel: ObservableObject {
                 return
             }
 
-            let item = ShareLaunchItem(app: app, container: container)
             let launchURLString = try preparePayloadForLaunch()
-            guard let launchURL = try buildLaunchURL(for: item, launchURLString: launchURLString) else {
-                throw ShareExtensionError("Unable to build launch URL.")
+            let running = container.flatMap { LCSharedUtils.runningShareHost(container: $0.folderName) }
+            let scheme = running.map { ($0 as NSString).deletingPathExtension } ?? (app.isShared ? hostForNewGuest() : "livecontainer")
+            var components = URLComponents()
+            components.scheme = scheme
+            components.host = "livecontainer-launch"
+            var queryItems = [
+                URLQueryItem(name: "bundle-name", value: app.relativeBundlePath),
+                URLQueryItem(name: "storage", value: app.isShared ? "shared" : "private")
+            ]
+            if let container {
+                queryItems.append(URLQueryItem(name: "container-folder-name", value: container.folderName))
+            }
+            if let launchURLString {
+                queryItems.append(URLQueryItem(name: "open-url", value: Data(launchURLString.utf8).base64EncodedString()))
+            }
+            components.queryItems = queryItems
+            guard let launchURL = components.url else {
+                throw ShareExtensionError("无法创建分享启动链接。")
             }
 
-            LCShareExtensionLauncher.openURL(fromShareExtension: launchURL)
+            if let running, !running.hasSuffix(".liveprocess") {
+                guard LCShareExtensionLauncher.openURL(fromShareExtension: launchURL) else {
+                    throw ShareExtensionError("无法打开正在运行的应用。")
+                }
+            } else {
+                try openInLibrary(launchURL, scheme: scheme)
+            }
             (context ?? currentContext)?.completeRequest(returningItems: nil, completionHandler: nil)
         } catch {
             errorMessage = error.localizedDescription
@@ -494,18 +470,24 @@ final class ShareExtensionViewModel: ObservableObject {
         defer { isLaunching = false }
 
         do {
-            try storeBookmark(for: fileURL)
-            guard var components = URLComponents(string: "livecontainer://install") else {
-                throw ShareExtensionError("Unable to build install URL.")
-            }
+            guard let root = LCSharedUtils.appGroupPath() else { throw ShareExtensionError("无法访问共享目录。") }
+            let copy = try await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                let folder = root.appendingPathComponent("Library/Caches/LCSharedIPAInbox/\(UUID().uuidString)")
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                let accessed = fileURL.startAccessingSecurityScopedResource()
+                defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
+                let copy = folder.appendingPathComponent(fileURL.lastPathComponent)
+                do { try fm.copyItem(at: fileURL, to: copy) }
+                catch { try? fm.removeItem(at: folder); throw error }
+                return copy
+            }.value
+            var components = URLComponents(string: "livecontainer://install")!
             components.queryItems = [
-                URLQueryItem(name: "url", value: fileURL.absoluteString)
+                URLQueryItem(name: "url", value: copy.absoluteString)
             ]
-            guard let installURL = components.url else {
-                throw ShareExtensionError("Unable to build install URL.")
-            }
-
-            LCShareExtensionLauncher.openURL(fromShareExtension: installURL)
+            do { try openInLibrary(components.url!, scheme: "livecontainer") }
+            catch { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()); throw error }
             (context ?? currentContext)?.completeRequest(returningItems: nil, completionHandler: nil)
         } catch {
             errorMessage = error.localizedDescription
@@ -531,13 +513,6 @@ final class ShareExtensionViewModel: ObservableObject {
     private func launchBuiltInSideStore(context: NSExtensionContext?) throws {
         let launchURLString = try preparePayloadForLaunch()
 
-        sharedDefaults?.set("livecontainer", forKey: "LCLaunchExtensionScheme")
-        sharedDefaults?.set("builtinSideStore", forKey: "LCLaunchExtensionBundleID")
-        if let launchURLString {
-            sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
-        }
-        sharedDefaults?.set(Date(), forKey: "LCLaunchExtensionLaunchDate")
-
         guard var components = URLComponents(string: "livecontainer://livecontainer-launch") else {
             throw ShareExtensionError("Unable to build SideStore launch URL.")
         }
@@ -552,7 +527,7 @@ final class ShareExtensionViewModel: ObservableObject {
             throw ShareExtensionError("Unable to build SideStore launch URL.")
         }
 
-        LCShareExtensionLauncher.openURL(fromShareExtension: launchURL)
+        try openInLibrary(launchURL, scheme: "livecontainer")
         (context ?? currentContext)?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 
@@ -572,71 +547,24 @@ final class ShareExtensionViewModel: ObservableObject {
         sharedDefaults?.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
     }
 
-    private func buildLaunchURL(for item: ShareLaunchItem, launchURLString: String?) throws -> URL? {
-        guard item.app.isShared else {
-            throw ShareExtensionError("lc.shareExtension.requiresSharedApp".loc)
+    private func openInLibrary(_ url: URL, scheme: String) throws {
+        guard LCSharedUtils.queueShareURL(url, forHost: scheme) else {
+            throw ShareExtensionError("无法保存分享请求。")
         }
-        let schemeToLaunch: String
-        var newLaunch = false
-
-        if var runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: item.container.folderName) {
-            if runningLC.hasSuffix("liveprocess") {
-                runningLC = (runningLC as NSString).deletingPathExtension
-            }
-            if runningLC == "livecontainer" {
-                throw ShareExtensionError("lc.shareExtension.closePrimaryGuest".loc)
-            }
-            schemeToLaunch = runningLC
-        } else {
-            newLaunch = true
-            guard let idle = firstFreeInstalledSecondary() else {
-                throw ShareExtensionError("lc.shareExtension.noIdleSecondary".loc)
-            }
-            schemeToLaunch = idle
+        guard LCShareExtensionLauncher.openURL(fromShareExtension: URL(string: "\(scheme)://return-to-library")!) else {
+            LCSharedUtils.cancelShareURL(url, forHost: scheme)
+            throw ShareExtensionError("无法打开 LiveContainer。")
         }
-
-        if newLaunch && !item.app.isHidden && !item.app.isLocked && !item.app.isJITNeeded {
-            sharedDefaults?.set(schemeToLaunch, forKey: "LCLaunchExtensionScheme")
-            sharedDefaults?.set(item.app.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
-            sharedDefaults?.set(item.container.folderName, forKey: "LCLaunchExtensionContainerName")
-            sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
-            sharedDefaults?.set(Date(), forKey: "LCLaunchExtensionLaunchDate")
-        }
-
-        var components = URLComponents()
-        components.scheme = schemeToLaunch
-        components.host = "livecontainer-launch"
-        var queryItems = [
-            URLQueryItem(name: "bundle-name", value: item.app.relativeBundlePath),
-            URLQueryItem(name: "container-folder-name", value: item.container.folderName)
-        ]
-        if let launchURLString {
-            queryItems.append(URLQueryItem(name: "open-url", value: Data(launchURLString.utf8).base64EncodedString()))
-        }
-        components.queryItems = queryItems
-        return components.url
     }
 
-    private func firstFreeInstalledSecondary() -> String? {
-        for scheme in ["livecontainer2", "livecontainer3"] {
-            guard
-                let url = URL(string: "\(scheme)://"),
-                LCShareExtensionLauncher.canOpenURL(fromShareExtension: url)
-            else {
-                continue
-            }
-            if LCSharedUtils.isLCScheme(inUse: scheme) || LCSharedUtils.isLCScheme(inUse: scheme + ".liveprocess") {
-                continue
-            }
-            if sharedDefaults?.string(forKey: "LCLaunchExtensionScheme") == scheme,
-               sharedDefaults?.string(forKey: "LCLaunchExtensionBundleID") != nil,
-               let date = sharedDefaults?.object(forKey: "LCLaunchExtensionLaunchDate") as? Date,
-               abs(date.timeIntervalSinceNow) < 3 {
-                continue
-            }
-            return scheme
+    private func hostForNewGuest() -> String {
+        let installed = (LCSharedUtils.lcUrlSchemes() ?? []).filter { scheme in
+            scheme == "livecontainer" ||
+                LCShareExtensionLauncher.canOpenURL(fromShareExtension: URL(string: "\(scheme)://")!)
         }
-        return nil
+        return installed.first {
+            !LCSharedUtils.isLCScheme(inUse: $0) && !LCSharedUtils.isLCScheme(inUse: $0 + ".liveprocess")
+        } ?? installed.first { LCSharedUtils.isLCScheme(inUse: $0 + ".standalone") } ?? installed.first ?? "livecontainer"
     }
     
     static func resolvePrivateDocURL(sharedDefaults: UserDefaults?) -> URL? {

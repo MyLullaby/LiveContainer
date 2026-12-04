@@ -247,7 +247,8 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
+    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil,
+                stopMultitaskGuests: Bool = false) async throws{
         if isAppRunning {
             return
         }
@@ -307,7 +308,10 @@ class LCAppModel: ObservableObject, Hashable {
         }
         
         // find a free lc to run non-multitasking shared app. If none, ask user if they want to terminate all multitasking apps
-        if MultitaskManager.isMultitasking() && !multitask {
+        if stopMultitaskGuests && !multitask {
+            try await MultitaskManager.stopAllForStandaloneLaunch()
+        }
+        if !stopMultitaskGuests && MultitaskManager.isMultitasking() && !multitask {
             if self.uiIsShared {
                 var freeScheme: String? = nil
                 LCUtils.forEachInstalledLC(isFree: true) { scheme, shouldBreak in
@@ -457,7 +461,7 @@ class LCAppModel: ObservableObject, Hashable {
         guard !(appInfo is BuiltInSideStoreAppInfo), !isAppRunning, !isSigningInProgress else {
             throw LCPluginError("应用正在处理中或不支持修改插件。")
         }
-        for container in appInfo.containers {
+        for container in appInfo.containers where urls.isEmpty {
             if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
                 throw LCPluginError("请先退出正在运行的应用，再修改插件。")
             }
@@ -484,6 +488,9 @@ class LCAppModel: ObservableObject, Hashable {
         pluginUpdatePhase = .signing
         try await signApp(stagedInfo, force: true)
         pluginUpdatePhase = .applying
+        if !urls.isEmpty {
+            try await stopGuestsForInstallation()
+        }
         let bundle = app.bundle
         try await Task.detached(priority: .userInitiated) {
             try LCPluginPreparation.commit(staged: staged, to: bundle)
@@ -499,6 +506,41 @@ class LCAppModel: ObservableObject, Hashable {
             uiDontLoadTweakLoader = updatedInfo.dontLoadTweakLoader
         }
         uiTweakLoaderInjectFailed = updatedInfo.info()["LCTweakLoaderCantInject"] as? Bool ?? false
+    }
+
+    @MainActor func stopGuestsForInstallation() async throws {
+        var folders = Set(appInfo.containers.map(\.folderName))
+        if let defaultFolder = appInfo.dataUUID { folders.insert(defaultFolder) }
+        for folder in folders.sorted() {
+            let runningHost = LCSharedUtils.getContainerUsingLCScheme(withFolderName: folder)
+            if MultitaskManager.isUsing(container: folder) {
+                if #available(iOS 16.0, *) {
+                    _ = AppSceneViewController.stopForMaintenance(container: folder)
+                }
+            } else if let runningHost {
+                let host = (runningHost as NSString).deletingPathExtension
+                guard let url = LCSharedUtils.guestStopURL(container: folder, host: host),
+                      await UIApplication.shared.open(url) else {
+                    throw LCPluginError("无法通知运行中的应用退出，未修改应用。")
+                }
+            } else {
+                continue
+            }
+
+            let deadline = ProcessInfo.processInfo.systemUptime + 15
+            while LCSharedUtils.getContainerUsingLCScheme(withFolderName: folder) != nil ||
+                    MultitaskManager.isUsing(container: folder) {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw LCPluginError("未能确认应用已退出，未修改应用。")
+                }
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+        guard folders.allSatisfy({
+            LCSharedUtils.getContainerUsingLCScheme(withFolderName: $0) == nil && !MultitaskManager.isUsing(container: $0)
+        }) else {
+            throw LCPluginError("应用在安装过程中重新启动，未修改应用。")
+        }
     }
 
     private func signApp(_ info: LCAppInfo, force: Bool) async throws {

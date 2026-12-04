@@ -57,10 +57,10 @@ struct LCPluginImportView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var apps: [LCAppModel] {
-        let visible = (sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : []))
+        let installed = (sharedModel.apps + sharedModel.hiddenApps)
             .filter { !($0.appInfo is BuiltInSideStoreAppInfo) }
-        return visible.filter { $0.appInfo.relativeBundlePath == lastTarget }
-            + visible.filter { $0.appInfo.relativeBundlePath != lastTarget }
+        return installed.filter { $0.appInfo.relativeBundlePath == lastTarget }
+            + installed.filter { $0.appInfo.relativeBundlePath != lastTarget }
     }
 
     var body: some View {

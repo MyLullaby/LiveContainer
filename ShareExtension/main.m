@@ -28,14 +28,15 @@ static Class _LSOpenConfigurationClass;
 
     NSString* bundleIdToLaunch = nil;
     NSString* scheme = url.scheme;
-    if([scheme isEqualToString:@"livecontainer"] || [scheme isEqualToString:@"sidestore"]) {
-        bundleIdToLaunch = NSBundle.mainBundle.bundleIdentifier.stringByDeletingPathExtension;
-    } else {
+    if (scheme.length && ![scheme isEqualToString:@"sidestore"]) {
         bundleIdToLaunch = [NSUserDefaults.lcSharedDefaults stringForKey:[NSString stringWithFormat:@"LCBundleID.%@", scheme]];
+    }
+    if (!bundleIdToLaunch && ([scheme isEqualToString:@"livecontainer"] || [scheme isEqualToString:@"sidestore"])) {
+        bundleIdToLaunch = NSBundle.mainBundle.bundleIdentifier.stringByDeletingPathExtension;
     }
 
     __block BOOL success = NO;
-    if(scheme) {
+    if (bundleIdToLaunch.length) {
         NSNumber *classicMode = options[@"classicMode"];
         if ([classicMode isKindOfClass:NSNumber.class] && classicMode.unsignedIntegerValue != 0) {
             _LSOpenConfiguration *classicConfig = [[_LSOpenConfigurationClass alloc] init];
@@ -57,11 +58,7 @@ static Class _LSOpenConfigurationClass;
         }];
         dispatch_semaphore_wait(sema, DISPATCH_TIME_FOREVER);
     }
-    if(!success) {
-        [workspace openURL:url];
-    }
-
-    return true;
+    return success || [workspace openURL:url];
 }
 
 + (BOOL)canOpenURLFromShareExtension:(NSURL *)url {

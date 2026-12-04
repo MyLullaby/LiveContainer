@@ -167,6 +167,18 @@ struct LCTabView: View {
     }
     
     func dispatchURL(url: URL) {
+        if url.host == "stop-guest" {
+            if let request = LCSharedUtils.takeGuestStopRequest(url), let source = request["source"],
+               let container = request["container"] {
+                if #available(iOS 16.0, *) {
+                    _ = AppSceneViewController.stopForMaintenance(container: container)
+                }
+                if let returnURL = URL(string: "\(source)://resume-guest-maintenance") {
+                    UIApplication.shared.open(returnURL)
+                }
+            }
+            return
+        }
         let returnResult = LCSharedUtils.handleReturnToLibraryURL(url)
         NSLog("[LC][RTL] dispatchURL result=%@ url=%@", String(describing: returnResult), url.absoluteString)
         if returnResult != .notHandled {
@@ -177,6 +189,8 @@ struct LCTabView: View {
                 components.queryItems = [URLQueryItem(name: "url", value: value)]
                 sharedModel.deepLink = components.url
                 LCUtils.appGroupUserDefault.removeObject(forKey: "LCPluginPendingImportURL")
+            } else if returnResult == .showAppList, LCSharedUtils.pendingShareURL() != nil {
+                sharedModel.deepLink = url
             }
             if #available(iOS 16.0, *) {
                 MultitaskDockManager.shared.minimizeAllWindows()

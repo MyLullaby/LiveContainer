@@ -49,17 +49,18 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     let dataUUID: String
     let initSize: CGSize
     let onAppInitialize: (Int32, Error?) -> Void
+    let onExitForMaintenance: () -> Void
     
     class Coordinator: NSObject, AppSceneViewControllerDelegate {
-        let onExit: () -> Void
+        let onExit: (Bool) -> Void
         let onAppInitialize: (Int32, Error?) -> Void
-        init(onAppInitialize: @escaping (Int32, Error?) -> Void, onExit: @escaping () -> Void) {
+        init(onAppInitialize: @escaping (Int32, Error?) -> Void, onExit: @escaping (Bool) -> Void) {
             self.onAppInitialize = onAppInitialize
             self.onExit = onExit
         }
         
-        func appSceneVCAppDidExit(_: AppSceneViewController!) {
-            onExit()
+        func appSceneVCAppDidExit(_ vc: AppSceneViewController!) {
+            onExit(vc.maintenanceStopRequested)
         }
         
         func appSceneVC(_ vc: AppSceneViewController!, didInitializeWithError error: (any Error)!) {
@@ -100,7 +101,8 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     }
     
     func makeCoordinator() -> Coordinator {
-        Coordinator(onAppInitialize: onAppInitialize, onExit: {
+        Coordinator(onAppInitialize: onAppInitialize, onExit: { maintenance in
+            if maintenance { onExitForMaintenance() }
             show = false
         })
     }
@@ -153,6 +155,9 @@ struct MultitaskAppWindow: View {
                         DataManager.shared.model.pidCallback?(NSNumber(value: pid), error)
                         DataManager.shared.model.pidCallback = nil
                     }
+                }, onExitForMaintenance: {
+                    MultitaskWindowManager.appDict.removeValue(forKey: appInfo.dataUUID)
+                    requestSceneDestruction(isManual: true)
                 })
                 .background(.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
