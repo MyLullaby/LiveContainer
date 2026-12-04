@@ -3,7 +3,11 @@
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <sys/file.h>
+#include <unistd.h>
 @import MachO;
 
 extern NSUserDefaults *lcUserDefaults;
@@ -16,6 +20,33 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 @interface LCSharedUtils ()
 + (void)transitionGuestToLibraryReturningToURL:(NSURL *)returnURL;
 @end
+
+static NSURL *LCShareRequestFile(NSString *scheme) {
+    if (!scheme.length || ![[LCSharedUtils lcUnorderedUrlSchemes] containsObject:scheme]) return nil;
+    NSURL *directory = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"Library/Caches/LCShareRequests" isDirectory:YES];
+    return [directory URLByAppendingPathComponent:[scheme stringByAppendingPathExtension:@"plist"]];
+}
+
+static int LCLockShareRequest(NSURL *file, NSError **error) {
+    // Serialize writes and consumption without locking the plist inode that atomic writes replace.
+    NSURL *lockFile = [file URLByAppendingPathExtension:@"lock"];
+    int fd = open(lockFile.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0 && flock(fd, LOCK_EX) == 0) return fd;
+    int code = errno;
+    if (fd >= 0) close(fd);
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+    return -1;
+}
+
+static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
+    NSDictionary *request = [NSDictionary dictionaryWithContentsOfURL:file error:nil];
+    NSDate *date = request[@"date"];
+    NSString *value = request[@"url"];
+    if (![date isKindOfClass:NSDate.class] || fabs(date.timeIntervalSinceNow) > 30 ||
+        ![value isKindOfClass:NSString.class]) return nil;
+    NSURL *url = [NSURL URLWithString:value];
+    return [url.scheme isEqualToString:scheme] ? url : nil;
+}
 
 @implementation LCSharedUtils
 
@@ -241,34 +272,54 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
            [url.host isEqualToString:@"return-to-library"];
 }
 
-+ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme {
-    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
-    if (!defaults || ![[self lcUnorderedUrlSchemes] containsObject:scheme] || ![url.scheme isEqualToString:scheme]) return NO;
-    [defaults setObject:@{@"url": url.absoluteString, @"date": NSDate.date}
-                 forKey:[@"LCSharePendingURL." stringByAppendingString:scheme]];
-    return [defaults synchronize];
++ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme error:(NSError **)error {
+    if (![[self lcUnorderedUrlSchemes] containsObject:scheme] || ![url.scheme isEqualToString:scheme]) {
+        if (error) *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil];
+        return NO;
+    }
+    NSURL *file = LCShareRequestFile(scheme);
+    if (!file) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
+                                           userInfo:@{NSLocalizedDescriptionKey: @"无法访问 LiveContainer 的共享目录。"}];
+        return NO;
+    }
+    if (![NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent
+                                withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    int lock = LCLockShareRequest(file, error);
+    if (lock < 0) return NO;
+    NSDictionary *request = @{@"url": url.absoluteString, @"date": NSDate.date};
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:request format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
+    BOOL saved = data && [data writeToURL:file options:NSDataWritingAtomic error:error];
+    close(lock);
+    return saved;
 }
 
 + (void)cancelShareURL:(NSURL *)url forHost:(NSString *)scheme {
-    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
-    NSString *key = [@"LCSharePendingURL." stringByAppendingString:scheme];
-    if ([[defaults dictionaryForKey:key][@"url"] isEqualToString:url.absoluteString]) [defaults removeObjectForKey:key];
+    NSURL *file = LCShareRequestFile(scheme);
+    if (!file) return;
+    int lock = LCLockShareRequest(file, nil);
+    if (lock < 0) return;
+    NSDictionary *request = [NSDictionary dictionaryWithContentsOfURL:file error:nil];
+    if ([url.absoluteString isEqual:request[@"url"]]) [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    close(lock);
 }
 
 + (NSURL *)pendingShareURL {
-    if (!NSUserDefaults.lcAppUrlScheme.length) return nil;
-    NSDictionary *request = [NSUserDefaults.lcSharedDefaults dictionaryForKey:
-        [@"LCSharePendingURL." stringByAppendingString:NSUserDefaults.lcAppUrlScheme]];
-    NSDate *date = request[@"date"];
-    if (!date || fabs(date.timeIntervalSinceNow) > 30) return nil;
-    NSString *url = request[@"url"];
-    return url ? [NSURL URLWithString:url] : nil;
+    NSString *scheme = NSUserDefaults.lcAppUrlScheme;
+    NSURL *file = LCShareRequestFile(scheme);
+    return file ? LCReadShareRequest(file, scheme) : nil;
 }
 
 + (NSURL *)takePendingShareURL {
-    NSURL *url = [self pendingShareURL];
-    if (url) [self cancelShareURL:url forHost:NSUserDefaults.lcAppUrlScheme];
-    return url;
+    NSString *scheme = NSUserDefaults.lcAppUrlScheme;
+    NSURL *file = LCShareRequestFile(scheme);
+    if (!file || ![NSFileManager.defaultManager fileExistsAtPath:file.path]) return nil;
+    int lock = LCLockShareRequest(file, nil);
+    if (lock < 0) return nil;
+    NSURL *url = LCReadShareRequest(file, scheme);
+    BOOL removed = [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    close(lock);
+    return removed ? url : nil;
 }
 
 + (NSURL *)guestStopURLForContainer:(NSString *)folderName host:(NSString *)scheme {

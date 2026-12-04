@@ -25,7 +25,8 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
 + (BOOL)isReturnToLibraryURL:(NSURL *)url NS_SWIFT_NAME(isReturnToLibraryURL(_:));
 + (LCReturnToLibraryResult)returnToLibrary;
 + (LCReturnToLibraryResult)handleReturnToLibraryURL:(NSURL *)url NS_SWIFT_NAME(handleReturnToLibraryURL(_:));
-+ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme NS_SWIFT_NAME(queueShareURL(_:forHost:));
++ (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(queueShareURL(_:forHost:));
 + (void)cancelShareURL:(NSURL *)url forHost:(NSString *)scheme NS_SWIFT_NAME(cancelShareURL(_:forHost:));
 + (nullable NSURL *)pendingShareURL;
 + (nullable NSURL *)takePendingShareURL;

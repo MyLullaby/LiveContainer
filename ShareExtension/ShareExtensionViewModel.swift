@@ -548,8 +548,11 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     private func openInLibrary(_ url: URL, scheme: String) throws {
-        guard LCSharedUtils.queueShareURL(url, forHost: scheme) else {
-            throw ShareExtensionError("无法保存分享请求。")
+        do {
+            try LCSharedUtils.queueShareURL(url, forHost: scheme)
+        } catch {
+            let underlying = error as NSError
+            throw ShareExtensionError("无法保存分享请求：\(underlying.localizedDescription)（\(underlying.domain) \(underlying.code)）")
         }
         guard LCShareExtensionLauncher.openURL(fromShareExtension: URL(string: "\(scheme)://return-to-library")!) else {
             LCSharedUtils.cancelShareURL(url, forHost: scheme)
