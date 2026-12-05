@@ -278,6 +278,114 @@ int LCPatchExecSlice(const char *path, struct mach_header_64 *header, bool doInj
     return ans;
 }
 
+void LCUnpatchExecSlice(struct mach_header_64 *header) {
+    if (!header || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
+        return;
+    }
+
+    uint8_t *cmdsStart = (uint8_t *)header + sizeof(struct mach_header_64);
+    uint32_t oldSizeOfCmds = header->sizeofcmds;
+    uint32_t oldNCmds = header->ncmds;
+
+    // Restore Mach-O header filetype and flags (MH_DYLIB -> MH_EXECUTE, restore MH_PIE)
+    if (header->filetype == MH_DYLIB) {
+        header->filetype = MH_EXECUTE;
+        header->flags &= ~MH_NO_REEXPORTED_DYLIBS;
+        header->flags |= MH_PIE;
+    }
+
+    // First pass: check whether LC_LOAD_DYLINKER is still present and restore __PAGEZERO
+    bool hasLoadDylinker = false;
+    uint8_t *cursor = cmdsStart;
+    uint8_t *cmdsEnd = cmdsStart + oldSizeOfCmds;
+    for (uint32_t i = 0; i < oldNCmds; i++) {
+        if (cursor + sizeof(struct load_command) > cmdsEnd) break;
+        struct load_command *lc = (struct load_command *)cursor;
+        if (lc->cmdsize < sizeof(struct load_command) || cursor + lc->cmdsize > cmdsEnd) break;
+
+        if (lc->cmd == LC_LOAD_DYLINKER) {
+            hasLoadDylinker = true;
+        } else if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64 *seg = (struct segment_command_64 *)lc;
+            if (strncmp(seg->segname, "__PAGEZERO", sizeof(seg->segname)) == 0 &&
+                seg->vmaddr == (0x100000000ULL - 0x4000ULL) &&
+                seg->vmsize == 0x4000ULL) {
+                seg->vmaddr = 0;
+                seg->vmsize = 0x100000000ULL;
+            }
+        }
+        cursor += lc->cmdsize;
+    }
+
+    // Second pass: compact load commands in-place, removing LC-injected commands
+    // and restoring LC_LOAD_DYLINKER if it was overwritten in-place by LC_ID_DYLIB
+    const char *tweakLoaderPath = "@loader_path/../../Tweaks/TweakLoader.dylib";
+    size_t tweakLoaderPathLen = strlen(tweakLoaderPath);
+    const char *dyldPath = "/usr/lib/dyld";
+    size_t dyldMinCmdSize = sizeof(struct dylinker_command) + strlen(dyldPath) + 1;
+
+    uint8_t *readPtr = cmdsStart;
+    uint8_t *writePtr = cmdsStart;
+    uint32_t newNCmds = 0;
+    bool restoredDylinker = false;
+
+    for (uint32_t i = 0; i < oldNCmds; i++) {
+        if (readPtr + sizeof(struct load_command) > cmdsEnd) break;
+        struct load_command *lc = (struct load_command *)readPtr;
+        uint32_t cmdsize = lc->cmdsize;
+        if (cmdsize < sizeof(struct load_command) || readPtr + cmdsize > cmdsEnd) break;
+
+        bool removeCmd = false;
+        bool convertToDylinker = false;
+
+        if (lc->cmd == LC_ID_DYLIB) {
+            if (!hasLoadDylinker && !restoredDylinker && cmdsize >= dyldMinCmdSize) {
+                convertToDylinker = true;
+                restoredDylinker = true;
+            } else {
+                removeCmd = true;
+            }
+        } else if (lc->cmd == 0x114514 || lc->cmd == 0x114515) {
+            removeCmd = true;
+        } else if (lc->cmd == LC_LOAD_DYLIB && cmdsize >= sizeof(struct dylib_command)) {
+            struct dylib_command *dylib = (struct dylib_command *)lc;
+            uint32_t nameOffset = dylib->dylib.name.offset;
+            if (nameOffset < cmdsize) {
+                const char *dylibName = (const char *)lc + nameOffset;
+                size_t maxLen = cmdsize - nameOffset;
+                if (maxLen >= tweakLoaderPathLen && strncmp(dylibName, tweakLoaderPath, tweakLoaderPathLen) == 0) {
+                    removeCmd = true;
+                }
+            }
+        }
+
+        if (!removeCmd) {
+            if (writePtr != readPtr) {
+                memmove(writePtr, readPtr, cmdsize);
+            }
+            if (convertToDylinker) {
+                struct dylinker_command *dylinker = (struct dylinker_command *)writePtr;
+                bzero(dylinker, cmdsize);
+                dylinker->cmd = LC_LOAD_DYLINKER;
+                dylinker->cmdsize = cmdsize;
+                dylinker->name.offset = sizeof(struct dylinker_command);
+                strncpy((char *)dylinker + dylinker->name.offset, dyldPath, cmdsize - dylinker->name.offset - 1);
+            }
+            writePtr += cmdsize;
+            newNCmds++;
+        }
+
+        readPtr += cmdsize;
+    }
+
+    uint32_t newSizeOfCmds = (uint32_t)(writePtr - cmdsStart);
+    if (newSizeOfCmds < oldSizeOfCmds) {
+        bzero(writePtr, oldSizeOfCmds - newSizeOfCmds);
+    }
+    header->ncmds = newNCmds;
+    header->sizeofcmds = newSizeOfCmds;
+}
+
 NSString *LCParseMachO(const char *path, bool readOnly, LCParseMachOCallback callback) {
     int fd = open(path, readOnly ? O_RDONLY : O_RDWR, (mode_t)readOnly ? 0400 : 0600);
     if (fd < 0) {

@@ -11,6 +11,7 @@ void LCPatchAppBundleFixupARM64eSlice(NSURL *bundleURL);
 NSString *LCParseMachO(const char *path, bool readOnly, NS_NOESCAPE LCParseMachOCallback callback);
 void LCPatchAddRPath(const char *path, struct mach_header_64 *header);
 int LCPatchExecSlice(const char *path, struct mach_header_64 *header, bool doInject, bool reserveTweakLoaderSlot);
+void LCUnpatchExecSlice(struct mach_header_64 *header);
 void LCPatchCommonSectionAlignment(struct mach_header_64 *header, bool enabled, NSMutableDictionary<NSString *, NSNumber *> *originalAlignments);
 void LCChangeMachOUUID(struct mach_header_64 *header);
 const uint8_t* LCGetMachOUUID(struct mach_header_64 *header);

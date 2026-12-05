@@ -39,6 +39,7 @@ struct LCAppSettingsView: View {
     @State private var selectUnusedContainerSheetShow = false
     @State private var threadInitializationDiagnostics: [AnyHashable: Any] = [:]
     @State private var exportingIPA = false
+    @State private var exportingMode: LCGuestExportMode?
     @State private var exportedIPA: URL?
     @State private var showingIPAShare = false
     @Environment(\.scenePhase) private var scenePhase
@@ -54,13 +55,19 @@ struct LCAppSettingsView: View {
             if !(model.appInfo is BuiltInSideStoreAppInfo) {
                 Section {
                     NavigationLink("应用插件") { LCAppPluginsView(model: model) }
-                    Button("分享 IPA", systemImage: "square.and.arrow.up") {
-                        Task { await shareIPA() }
+                    Button("导出普通 IPA（可外部签名）", systemImage: "square.and.arrow.up") {
+                        Task { await shareIPA(mode: .standardSignable) }
                     }
                     .disabled(model.isAppRunning || model.isSigningInProgress || exportingIPA)
-                    if exportingIPA { ProgressView("正在打包 IPA…") }
+                    Button("导出 LC 完整包（含数据与伪装）", systemImage: "archivebox") {
+                        Task { await shareIPA(mode: .lcFullBackup) }
+                    }
+                    .disabled(model.isAppRunning || model.isSigningInProgress || exportingIPA)
+                    if exportingIPA {
+                        ProgressView(exportingMode == .lcFullBackup ? "正在打包 LC 完整包…" : "正在打包普通 IPA…")
+                    }
                 } footer: {
-                    Text("包含当前应用和已注入的插件，不包含应用数据。")
+                    Text("普通 IPA 会还原可执行文件并保留已注入的插件，可直接用第三方签名工具安装（不含应用数据）；LC 完整包包含应用本体、插件、容器数据、App Group 数据、模拟钥匙串以及 IDFA / 设备伪装配置，导入到另一个 LiveContainer 即可完整恢复。")
                 }
                 Section {
                     Toggle("使用 LC 钥匙串", isOn: $model.uiUseLCKeychain)
@@ -564,11 +571,12 @@ struct LCAppSettingsView: View {
         }
     }
 
-    @MainActor private func shareIPA() async {
+    @MainActor private func shareIPA(mode: LCGuestExportMode) async {
         guard !exportingIPA, !model.isAppRunning, !model.isSigningInProgress else { return }
         exportingIPA = true
+        exportingMode = mode
         model.isAppRunning = true
-        defer { exportingIPA = false; model.isAppRunning = false }
+        defer { exportingIPA = false; exportingMode = nil; model.isAppRunning = false }
         do {
             for container in appInfo.containers {
                 if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
@@ -576,8 +584,39 @@ struct LCAppSettingsView: View {
                 }
             }
             let source = URL(fileURLWithPath: appInfo.bundlePath())
+            let bundleIdentifier = appInfo.bundleIdentifier() ?? ""
+            let containerSnapshots: [LCGuestBackupContainerSnapshot] = mode == .lcFullBackup
+                ? model.uiContainers.map { container in
+                    container.loadName(migrateIDFV: false)
+                    return LCGuestBackupContainerSnapshot(
+                        folderName: container.folderName,
+                        name: container.name,
+                        containerURL: container.containerURL,
+                        managedKeychainURL: getManagedKeychainURL(container: container),
+                        appIdentifier: container.appIdentifier ?? bundleIdentifier,
+                        keychainGroupId: container.keychainGroupId,
+                        isolateAppGroup: container.isolateAppGroup,
+                        spoofIdentifierForVendor: container.spoofIdentifierForVendor,
+                        spoofedIdentifier: container.spoofedIdentifier,
+                        deviceSpoofingEnabled: container.deviceSpoofingEnabled,
+                        deviceSpoofProfile: container.deviceSpoofProfile,
+                        deviceSpoofIDFA: container.deviceSpoofIDFA,
+                        deviceSpoofDeviceName: container.deviceSpoofDeviceName,
+                        deviceSpoofFingerprintExtras: container.deviceSpoofFingerprintExtras
+                    )
+                }
+                : []
+            let request = LCGuestExportRequest(
+                mode: mode,
+                bundleURL: source,
+                relativeBundlePath: appInfo.relativeBundlePath,
+                isShared: model.uiIsShared,
+                defaultDataFolder: model.uiDefaultDataFolder ?? appInfo.dataUUID,
+                tweakFolderName: model.uiTweakFolder ?? appInfo.tweakFolder,
+                containers: containerSnapshots
+            )
             exportedIPA = try await Task.detached(priority: .userInitiated) {
-                try LCUtils.exportGuestIPA(bundleURL: source)
+                try LCUtils.exportGuestIPA(request: request)
             }.value
             showingIPAShare = true
         } catch {

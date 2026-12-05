@@ -1500,6 +1500,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         guard await decompress(url.path, fm.temporaryDirectory.path, decompressProgress) == 0 else {
             throw "lc.appList.urlFileIsNotIpaError".loc
         }
+        defer { try? fm.removeItem(at: payloadPath) }
+        let backupManifest = LCUtils.readGuestBackupManifest(in: payloadPath)
 
         let payloadContents = try fm.contentsOfDirectory(atPath: payloadPath.path)
         var appBundleName : String? = nil
@@ -1582,24 +1584,34 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             throw "lc.appList.appInfoInitError".loc
         }
 
-        // Apply the preference before signing, but keep restoration records specific to the new binary.
-        if let appToReplace {
-            finalNewApp.fixCommonSectionAlignment = appToReplace.appInfo.fixCommonSectionAlignment
-        }
-        
-        if let appToReplace {
-            LCAppModel.copy(fromApp: appToReplace, toAppInfo: finalNewApp)
+        if let backupManifest {
+            if let appToReplace {
+                finalNewApp.isShared = appToReplace.uiIsShared
+                finalNewApp.isHidden = appToReplace.uiIsHidden
+                finalNewApp.isLocked = appToReplace.uiIsLocked
+            }
+            LCUtils.applyGuestBackupAppSettings(from: backupManifest, to: finalNewApp)
         } else {
-            // enable SDK version spoof by defalut
-            finalNewApp.spoofSDKVersion = true
-            finalNewApp.useLCKeychain = true
+            // Apply the preference before signing, but keep restoration records specific to the new binary.
+            if let appToReplace {
+                finalNewApp.fixCommonSectionAlignment = appToReplace.appInfo.fixCommonSectionAlignment
+            }
+            
+            if let appToReplace {
+                LCAppModel.copy(fromApp: appToReplace, toAppInfo: finalNewApp)
+            } else {
+                // enable SDK version spoof by defalut
+                finalNewApp.spoofSDKVersion = true
+                finalNewApp.useLCKeychain = true
+            }
         }
         finalNewApp.installationDate = Date.now
         finalNewApp.relativeBundlePath = appRelativePath
         if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
             finalNewApp.dontSign = true
         }
-        if let appToReplace, !(appToReplace.appInfo is BuiltInSideStoreAppInfo),
+        if backupManifest == nil,
+           let appToReplace, !(appToReplace.appInfo is BuiltInSideStoreAppInfo),
            let plugins = try LCPluginPreparation.manifest(in: URL(fileURLWithPath: appToReplace.appInfo.bundlePath())),
            !plugins.injectedFiles.isEmpty {
             let prepared = try LCPluginPreparation.stage(app: finalNewApp, inheriting: appToReplace.appInfo)
@@ -1633,9 +1645,32 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             try fm.moveItem(at: stagedApp, to: outputFolder)
         }
         finalNewApp.setBundlePath(outputFolder.path)
+        var restoreResult: LCGuestBackupRestoreResult? = nil
+        if let backupManifest {
+            let hasOtherSameBundleId = sameBundleIdApp.contains { $0 != appToReplace }
+            let result = try LCUtils.restoreGuestBackup(
+                from: payloadPath,
+                manifest: backupManifest,
+                to: finalNewApp,
+                replacing: appToReplace,
+                hasOtherSameBundleIdApp: hasOtherSameBundleId
+            )
+            if let tweakURL = result.restoredTweakFolderURL {
+                try? await LCUtils.signTweaks(tweakFolderUrl: tweakURL, force: true)
+            }
+            restoreResult = result
+        }
 
         
         DispatchQueue.main.async {
+            if let restoreResult, !finalNewApp.isShared {
+                for folder in restoreResult.restoredContainerFolders where !sharedModel.appDataFolderNames.contains(folder) {
+                    sharedModel.appDataFolderNames.append(folder)
+                }
+                if let tweakName = restoreResult.restoredTweakFolderName, !sharedModel.tweakFolderNames.contains(tweakName) {
+                    sharedModel.tweakFolderNames.append(tweakName)
+                }
+            }
             if let appToReplace {
                 let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
                 
