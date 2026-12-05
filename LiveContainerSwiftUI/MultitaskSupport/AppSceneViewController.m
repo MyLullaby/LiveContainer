@@ -79,7 +79,7 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     bool isSharedApp = false;
     NSBundle *bundle = [LCSharedUtils findBundleWithBundleId:bundleId isSharedAppOut:&isSharedApp];
     NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfURL:[bundle.bundleURL URLByAppendingPathComponent:@"LCAppInfo.plist"]];
-    if (!isSharedApp && [appInfo[@"useLCKeychain"] boolValue]) {
+    if (!isSharedApp) {
         NSURL *store = [LCSharedUtils managedKeychainURLForApp:bundleId container:dataUUID owner:NSHomeDirectory()];
         NSData *bookmark = [NSFileManager.defaultManager createDirectoryAtURL:store withIntermediateDirectories:YES attributes:nil error:&error] ?
             [store bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:nil relativeToURL:nil error:&error] : nil;

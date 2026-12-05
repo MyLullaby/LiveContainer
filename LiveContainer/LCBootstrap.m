@@ -296,7 +296,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     NSString *keychainPath = request[@"managedKeychainPath"];
     NSURL *keychainURL = keychainPath.isAbsolutePath ? [NSURL fileURLWithPath:keychainPath isDirectory:YES] : nil;
     // Guest extensions did not get the app's legacy keychain alias.
-    if ([guestAppInfo[@"useLCKeychain"] boolValue] && !LCManagedKeychainHooksInit(appPath, homePath, keychainURL, nil)) {
+    if (!LCManagedKeychainHooksInit(appPath, homePath, keychainURL, nil)) {
         return @"Unable to install LC keychain hooks for the guest extension.";
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
@@ -639,16 +639,12 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }
     if(!isSideStore) {
-        if ([guestAppInfo[@"useLCKeychain"] boolValue]) {
-            NSString *owner = isSharedBundle ? appGroupFolder.path : [docPath stringByDeletingLastPathComponent];
-            NSURL *store = [LCSharedUtils managedKeychainURLForApp:selectedApp container:dataUUID owner:owner];
-            NSString *alias = newHomePath.lastPathComponent;
-            // Two external bookmarks can have the same folder name and legacy access group.
-            if (bookmarkURL && ![[NSUUID alloc] initWithUUIDString:alias]) alias = nil;
-            if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
-        } else {
-            SecItemGuestHooksInit();
-        }
+        NSString *owner = isSharedBundle ? appGroupFolder.path : [docPath stringByDeletingLastPathComponent];
+        NSURL *store = [LCSharedUtils managedKeychainURLForApp:selectedApp container:dataUUID owner:owner];
+        NSString *alias = newHomePath.lastPathComponent;
+        // Two external bookmarks can have the same folder name and legacy access group.
+        if (bookmarkURL && ![[NSUUID alloc] initWithUUIDString:alias]) alias = nil;
+        if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
         NSFMGuestHooksInit();
         LCPluginPathRedirectInit(bundlePath);
         initDead10ccFix();

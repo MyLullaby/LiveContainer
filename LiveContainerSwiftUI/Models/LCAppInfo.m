@@ -674,11 +674,11 @@
 }
 
 - (bool)useLCKeychain {
-    return [_info[@"useLCKeychain"] boolValue];
+    return YES;
 }
 
 - (void)setUseLCKeychain:(bool)enabled {
-    _info[@"useLCKeychain"] = @(enabled);
+    _info[@"useLCKeychain"] = @YES;
     [self save];
 }
 

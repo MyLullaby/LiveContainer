@@ -31,7 +31,7 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
     }
     NSMutableArray *bookmarks = [NSMutableArray array];
     NSURL *managedKeychain = nil;
-    if (!error && [NSUserDefaults.guestAppInfo[@"useLCKeychain"] boolValue]) {
+    if (!error) {
         managedKeychain = [[LCManagedKeychainActiveDirectory() URLByAppendingPathComponent:@"extensions" isDirectory:YES]
             URLByAppendingPathComponent:component isDirectory:YES];
         if (!managedKeychain || ![fm createDirectoryAtURL:managedKeychain withIntermediateDirectories:YES attributes:nil error:&error]) {

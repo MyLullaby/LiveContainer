@@ -178,20 +178,10 @@ BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, N
     managedKeychainDirectory = store;
     managedKeychainMigration = [LCKeychainMigration new];
     managedKeychainMigration.oldDirectory = [NSURL fileURLWithPath:[containerPath stringByAppendingPathComponent:@"Library/LCManagedKeychain"] isDirectory:YES];
-    id legacyGroupID = [NSUserDefaults guestContainerInfo][@"keychainGroupId"];
-    NSString *team = LCSharedUtils.teamIdentifier;
-    if (legacyAlias.length && [legacyGroupID isKindOfClass:NSNumber.class] && [legacyGroupID integerValue] >= 0 && team.length) {
-        NSInteger group = [legacyGroupID integerValue];
-        NSString *base = [team stringByAppendingString:@".com.kdt.livecontainer.shared"];
-        managedLegacyGroup = group ? [base stringByAppendingFormat:@".%ld", (long)group] : base;
-        managedLegacyAlias = legacyAlias;
-        managedKeychainMigration.systemFind = ^OSStatus(NSDictionary *selector, BOOL includeData, NSArray<NSDictionary *> **records) {
-            return LCManagedSystemFind(selector, includeData, records);
-        };
-        managedKeychainMigration.systemRemove = ^OSStatus(NSString *itemClass, NSData *reference) {
-            return LCManagedSystemRemove(itemClass, reference);
-        };
-    }
+    // The managed store is the only supported backend. System keychain
+    // fallback and implicit migration are intentionally disabled.
+    managedLegacyGroup = nil;
+    managedLegacyAlias = nil;
 
     LCResolveRealSecurityFunctions();
     // Only redirect imports from the guest bundle, not LC or OS frameworks.

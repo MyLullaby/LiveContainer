@@ -81,9 +81,6 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.replayThreadInitialization = uiReplayThreadInitialization
         }
     }
-    @Published var uiUseLCKeychain: Bool {
-        didSet { appInfo.useLCKeychain = uiUseLCKeychain }
-    }
     @Published var uiFixBackgroundTaskIdentifiers : Bool {
         didSet {
             appInfo.fixBackgroundTaskIdentifiers = uiFixBackgroundTaskIdentifiers
@@ -217,7 +214,6 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiFixLocalNotification = appInfo.fixLocalNotification
         self.uiFixCommonSectionAlignment = appInfo.fixCommonSectionAlignment
         self.uiReplayThreadInitialization = appInfo.replayThreadInitialization
-        self.uiUseLCKeychain = appInfo.useLCKeychain
         self.uiFixBackgroundTaskIdentifiers = appInfo.fixBackgroundTaskIdentifiers
         self.uiHideLiveContainer = appInfo.hideLiveContainer
         self.uiDontInjectTweakLoader = appInfo.dontInjectTweakLoader
@@ -687,6 +683,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.fixCommonSectionAlignment = fromApp.appInfo.fixCommonSectionAlignment
         toAppInfo.replayThreadInitialization = fromApp.appInfo.replayThreadInitialization
         toAppInfo.fixBackgroundTaskIdentifiers = fromApp.appInfo.fixBackgroundTaskIdentifiers
+        toAppInfo.useLCKeychain = true
 
         toAppInfo.isJITNeeded = fromApp.appInfo.isJITNeeded
         toAppInfo.jitLaunchScriptJs = fromApp.appInfo.jitLaunchScriptJs

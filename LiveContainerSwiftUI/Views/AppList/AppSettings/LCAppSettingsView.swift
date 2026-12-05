@@ -70,11 +70,9 @@ struct LCAppSettingsView: View {
                     Text("普通 IPA 会还原可执行文件并保留已注入的插件，可直接用第三方签名工具安装（不含应用数据）；LC 完整包包含应用本体、插件、容器数据、App Group 数据、模拟钥匙串以及 IDFA / 设备伪装配置，导入到另一个 LiveContainer 即可完整恢复。")
                 }
                 Section {
-                    Toggle("使用 LC 钥匙串", isOn: $model.uiUseLCKeychain)
-                        .disabled(model.isAppRunning || model.isSigningInProgress)
                     NavigationLink("LC 钥匙串诊断") { LCKeychainLogView() }
                 } footer: {
-                    Text("下次完整启动生效。关闭时使用系统钥匙串；开启后只写 LC 存储。符合条件的旧密码仅在本地查不到时尝试从系统读取，导入时回读校验。不弹出认证，不向系统写入。诊断日志不记录凭据。LC 存储的保护不等同于系统钥匙串。")
+                    Text("应用始终使用 LC 模拟钥匙串。系统钥匙串不作为读取或写入后端。初始化失败时会直接报错，诊断日志会保留失败原因且不记录凭据。")
                 }
             }
             Section {
