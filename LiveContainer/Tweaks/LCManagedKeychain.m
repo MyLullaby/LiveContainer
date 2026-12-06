@@ -134,8 +134,13 @@ static BOOL LCKeychainValidAttribute(NSString *key, id value, NSDictionary *type
 
 static OSStatus LCKeychainNormalizeACL(NSDictionary *__strong *input, BOOL passwordRead, NSString **reason) {
     if ([(*input)[KC(kSecAttrAccessible)] isEqual:KC(kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly)]) {
-        *reason = @"passcode-bound-accessibility-not-supported";
-        return errSecUnimplemented;
+        // The managed store is software-backed and has no passcode-bound
+        // protection boundary. Preserve the item by using the closest
+        // device-only accessibility policy and dropping the unusable ACL.
+        NSMutableDictionary *normalized = [*input mutableCopy];
+        normalized[KC(kSecAttrAccessible)] = KC(kSecAttrAccessibleWhenUnlockedThisDeviceOnly);
+        [normalized removeObjectForKey:KC(kSecAttrAccessControl)];
+        *input = normalized.copy;
     }
     id control = (*input)[KC(kSecAttrAccessControl)];
     if (!control) return errSecSuccess;
