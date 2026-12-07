@@ -1014,11 +1014,11 @@ static OSStatus LCKeychainPerform(NSURL *directory,
         id value = options[key];
         if ([key isEqual:KC(kSecReturnData)] || [key isEqual:KC(kSecReturnAttributes)] ||
             [key isEqual:KC(kSecReturnRef)] || [key isEqual:KC(kSecReturnPersistentRef)]) {
-            if (passwordItem && operation == LCKeychainDelete && [key isEqual:KC(kSecReturnAttributes)] &&
-                LCKeychainIsBoolean(value)) continue;
-            if ((operation != LCKeychainCopy && operation != LCKeychainAdd) || !LCKeychainIsBoolean(value)) {
+            if (!LCKeychainIsBoolean(value)) {
                 return fail(errSecParam, LCKeychainSafeOption(key, value, types));
             }
+            // SecItemDelete / SecItemUpdate have no result; ignore boolean return flags when callers reuse a query dict.
+            if (operation == LCKeychainDelete || operation == LCKeychainUpdate) continue;
             if (![value boolValue]) continue;
             if ([key isEqual:KC(kSecReturnData)] && !identityItem) returnData = YES;
             else if ([key isEqual:KC(kSecReturnAttributes)]) returnAttributes = YES;
@@ -1114,9 +1114,12 @@ static OSStatus LCKeychainPerform(NSURL *directory,
             id bytes = LCKeychainByteAttribute(value);
             if (!bytes) return fail(errSecParam, genericPassword ? @"invalid-generic-string-encoding" : @"invalid-application-tag");
             attributes[key] = bytes;
-        } else if (operation == LCKeychainAdd && [key isEqual:KC(kSecValueData)] && [value isKindOfClass:NSData.class]) {
-            inputValueData = value;
-            attributes[key] = value;
+        } else if ([key isEqual:KC(kSecValueData)] && [value isKindOfClass:NSData.class]) {
+            if (operation == LCKeychainAdd) {
+                inputValueData = value;
+                attributes[key] = value;
+            }
+            // On copy/update/delete, iOS securityd accepts and ignores kSecValueData (e.g. reused add dicts).
         } else if (LCKeychainValidAttribute(key, value, types, operation != LCKeychainAdd)) {
             attributes[key] = value;
         } else {
