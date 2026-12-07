@@ -16,6 +16,7 @@ void LCReturnToLibraryHooksInit(void);
 void SecItemGuestHooksInit(void);
 void EnvironmentGuestHooksInit(bool hideLiveContainer);
 BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, NSURL *store, NSString *legacyAlias);
+BOOL LCManagedKeychainHooksInitForExtension(NSString *appBundlePath, NSString *extensionBundlePath, NSString *containerPath, NSURL *sharedStore, NSURL *legacyExtensionStore);
 NSURL *LCManagedKeychainActiveDirectory(void);
 void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVersion);
 void NSFMGuestHooksInit(void);

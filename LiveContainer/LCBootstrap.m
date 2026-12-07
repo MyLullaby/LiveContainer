@@ -295,8 +295,10 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     NUDGuestHooksInit();
     NSString *keychainPath = request[@"managedKeychainPath"];
     NSURL *keychainURL = keychainPath.isAbsolutePath ? [NSURL fileURLWithPath:keychainPath isDirectory:YES] : nil;
-    // Guest extensions did not get the app's legacy keychain alias.
-    if (!LCManagedKeychainHooksInit(appPath, homePath, keychainURL, nil)) {
+    NSString *legacyExtKeychainPath = request[@"legacyExtensionKeychainPath"];
+    NSURL *legacyExtKeychainURL = legacyExtKeychainPath.isAbsolutePath ? [NSURL fileURLWithPath:legacyExtKeychainPath isDirectory:YES] : nil;
+    // Share the parent app's managed keychain store with entitlements-driven AccessGroup isolation/sharing.
+    if (!LCManagedKeychainHooksInitForExtension(appPath, bundlePath, homePath, keychainURL, legacyExtKeychainURL)) {
         return @"Unable to install LC keychain hooks for the guest extension.";
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);

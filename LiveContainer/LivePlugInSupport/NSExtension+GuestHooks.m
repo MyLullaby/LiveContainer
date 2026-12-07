@@ -30,13 +30,18 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
         if (![fm createDirectoryAtURL:[containerURL URLByAppendingPathComponent:directory] withIntermediateDirectories:YES attributes:nil error:&error]) break;
     }
     NSMutableArray *bookmarks = [NSMutableArray array];
-    NSURL *managedKeychain = nil;
+    NSURL *sharedKeychain = LCManagedKeychainActiveDirectory();
+    NSURL *legacyExtensionKeychain = nil;
     if (!error) {
-        managedKeychain = [[LCManagedKeychainActiveDirectory() URLByAppendingPathComponent:@"extensions" isDirectory:YES]
-            URLByAppendingPathComponent:component isDirectory:YES];
-        if (!managedKeychain || ![fm createDirectoryAtURL:managedKeychain withIntermediateDirectories:YES attributes:nil error:&error]) {
+        if (!sharedKeychain || ![fm createDirectoryAtURL:sharedKeychain withIntermediateDirectories:YES attributes:nil error:&error]) {
             if (errorOut) *errorOut = error ?: LCGuestExtensionError(@"Unable to open the managed keychain directory");
             return nil;
+        }
+        // Keep reference to any pre-v3 isolated extension keychain directory for automatic migration into the shared store.
+        NSURL *legacyCandidate = [[sharedKeychain URLByAppendingPathComponent:@"extensions" isDirectory:YES]
+            URLByAppendingPathComponent:component isDirectory:YES];
+        if ([fm fileExistsAtPath:legacyCandidate.path]) {
+            legacyExtensionKeychain = legacyCandidate;
         }
     }
     NSString *appGroupPath;
@@ -50,14 +55,14 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
     if (!error) [fm createDirectoryAtPath:appGroupPath withIntermediateDirectories:YES attributes:nil error:&error];
     if (!error) {
         NSMutableArray *urls = [@[guestExtensionsAppURL, containerURL, [NSURL fileURLWithPath:appGroupPath isDirectory:YES]] mutableCopy];
-        if (managedKeychain) [urls addObject:managedKeychain];
+        if (sharedKeychain) [urls addObject:sharedKeychain];
         for (NSURL *url in urls) {
             NSData *bookmark = [url bookmarkDataWithOptions:(1 << 11) includingResourceValuesForKeys:nil relativeToURL:nil error:&error];
             if (!bookmark) break;
             [bookmarks addObject:bookmark];
         }
     }
-    if (error || bookmarks.count != (managedKeychain ? 4 : 3)) {
+    if (error || bookmarks.count != (sharedKeychain ? 4 : 3)) {
         if (errorOut) *errorOut = error ?: LCGuestExtensionError(@"Unable to share the extension container");
         return nil;
     }
@@ -73,7 +78,8 @@ NSDictionary* prepareGuestPlugInConfig(NSBundle* guestBundle, NSError** errorOut
             @"appGroupPath": NSUserDefaults.lcAppGroupPath ?: @"",
             @"parentContainerPath": guestExtensionsContainerURL.path,
             @"lcHomePath": @(getenv("LC_HOME_PATH")),
-            @"managedKeychainPath": managedKeychain.path ?: @"",
+            @"managedKeychainPath": sharedKeychain.path ?: @"",
+            @"legacyExtensionKeychainPath": legacyExtensionKeychain.path ?: @"",
     };
 
     return envelope;

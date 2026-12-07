@@ -6,11 +6,15 @@
 //
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <objc/runtime.h>
+@import LocalAuthentication;
 #import "utils.h"
 #import <CommonCrypto/CommonDigest.h>
 #import "../../litehook/src/litehook.h"
 #import "LCSharedUtils.h"
+#import "LCMachOUtils.h"
 #import "LCManagedKeychain.h"
+#import "LCKeychainACL.h"
 #import "LCDebugLog.h"
 #include <dlfcn.h>
 
@@ -25,6 +29,11 @@ SecKeyRef (*orig_SecKeyCreateWithData)(CFDataRef keyData, CFDictionaryRef parame
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 OSStatus (*orig_SecKeyGeneratePair)(CFDictionaryRef query, SecKeyRef *publicKey, SecKeyRef *privateKey) = SecKeyGeneratePair;
 #pragma clang diagnostic pop
+CFDictionaryRef (*orig_SecKeyCopyAttributes)(SecKeyRef key) = SecKeyCopyAttributes;
+CFDataRef (*orig_SecKeyCopyExternalRepresentation)(SecKeyRef key, CFErrorRef *error) = SecKeyCopyExternalRepresentation;
+CFDataRef (*orig_SecKeyCreateSignature)(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef dataToSign, CFErrorRef *error) = SecKeyCreateSignature;
+CFDataRef (*orig_SecKeyCreateDecryptedData)(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef ciphertext, CFErrorRef *error) = SecKeyCreateDecryptedData;
+CFDataRef (*orig_SecKeyCopyKeyExchangeResult)(SecKeyRef privateKey, SecKeyAlgorithm algorithm, SecKeyRef publicKey, CFDictionaryRef parameters, CFErrorRef *error) = SecKeyCopyKeyExchangeResult;
 
 // Resolve the true Security.framework exports directly via dlsym so third-party
 // tweaks that also globally rebind SecItem* cannot form a mutual recursion loop.
@@ -41,16 +50,169 @@ static void LCResolveRealSecurityFunctions(void) {
         if ((sym = dlsym(security, "SecKeyCreateRandomKey"))) orig_SecKeyCreateRandomKey = (SecKeyRef (*)(CFDictionaryRef, CFErrorRef *))sym;
         if ((sym = dlsym(security, "SecKeyCreateWithData"))) orig_SecKeyCreateWithData = (SecKeyRef (*)(CFDataRef, CFDictionaryRef, CFErrorRef *))sym;
         if ((sym = dlsym(security, "SecKeyGeneratePair"))) orig_SecKeyGeneratePair = (OSStatus (*)(CFDictionaryRef, SecKeyRef *, SecKeyRef *))sym;
+        if ((sym = dlsym(security, "SecKeyCopyAttributes"))) orig_SecKeyCopyAttributes = (CFDictionaryRef (*)(SecKeyRef))sym;
+        if ((sym = dlsym(security, "SecKeyCopyExternalRepresentation"))) orig_SecKeyCopyExternalRepresentation = (CFDataRef (*)(SecKeyRef, CFErrorRef *))sym;
+        if ((sym = dlsym(security, "SecKeyCreateSignature"))) orig_SecKeyCreateSignature = (CFDataRef (*)(SecKeyRef, SecKeyAlgorithm, CFDataRef, CFErrorRef *))sym;
+        if ((sym = dlsym(security, "SecKeyCreateDecryptedData"))) orig_SecKeyCreateDecryptedData = (CFDataRef (*)(SecKeyRef, SecKeyAlgorithm, CFDataRef, CFErrorRef *))sym;
+        if ((sym = dlsym(security, "SecKeyCopyKeyExchangeResult"))) orig_SecKeyCopyKeyExchangeResult = (CFDataRef (*)(SecKeyRef, SecKeyAlgorithm, SecKeyRef, CFDictionaryRef, CFErrorRef *))sym;
     });
 }
+
 NSString* accessGroup = nil;
 NSString* containerId = nil;
 
 static NSURL *managedKeychainDirectory;
 static NSString *managedKeychainBundleRoot;
 static LCKeychainMigration *managedKeychainMigration;
-static NSString *managedLegacyGroup;
-static NSString *managedLegacyAlias;
+static LCKeychainContext *managedKeychainContext;
+
+#pragma mark - LAContext ApplicationPassword Capture
+
+static BOOL (*orig_LAContext_setCredential)(id self, SEL _cmd, NSData *credential, LACredentialType type) = NULL;
+static BOOL hook_LAContext_setCredential(id self, SEL _cmd, NSData *credential, LACredentialType type) {
+    BOOL result = orig_LAContext_setCredential ? orig_LAContext_setCredential(self, _cmd, credential, type) : YES;
+    if (type == LACredentialTypeApplicationPassword) {
+        [LCKeychainACL setApplicationPassword:credential forContext:(LAContext *)self];
+    }
+    return result;
+}
+
+static void LCInstallLAContextCredentialHook(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method m = class_getInstanceMethod(LAContext.class, @selector(setCredential:type:));
+        if (!m) return;
+        orig_LAContext_setCredential = (BOOL (*)(id, SEL, NSData *, LACredentialType))method_getImplementation(m);
+        method_setImplementation(m, (IMP)hook_LAContext_setCredential);
+    });
+}
+
+#pragma mark - Entitlements Parsing for AccessGroup Sharing
+
+static BOOL LCIsLiveContainerHostGroup(NSString *group) {
+    if (![group isKindOfClass:NSString.class]) return YES;
+    NSString *lower = group.lowercaseString;
+    return [lower containsString:@".com.kdt.livecontainer"] || [lower hasPrefix:@"com.kdt.livecontainer"];
+}
+
+static NSDictionary *LCReadBundleEntitlements(NSBundle *bundle) {
+    if (!bundle) return nil;
+    // 1. Try Mach-O LC_CODE_SIGNATURE embedded entitlements XML.
+    if (bundle.executablePath.length) {
+        NSString *xml = getExecutableEntitlementXML(bundle.executablePath);
+        if ([xml isKindOfClass:NSString.class] && [xml containsString:@"<plist"]) {
+            NSData *data = [xml dataUsingEncoding:NSUTF8StringEncoding];
+            id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:nil error:nil] : nil;
+            if ([parsed isKindOfClass:NSDictionary.class]) return parsed;
+        }
+    }
+    // 2. Fallback: embedded.mobileprovision CMS plist (contains Entitlements dictionary).
+    NSString *provPath = [bundle.bundlePath stringByAppendingPathComponent:@"embedded.mobileprovision"];
+    NSData *provData = [NSData dataWithContentsOfFile:provPath];
+    if (provData.length) {
+        NSData *startTag = [@"<plist" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *endTag = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+        NSRange start = [provData rangeOfData:startTag options:0 range:NSMakeRange(0, provData.length)];
+        if (start.location != NSNotFound) {
+            NSRange end = [provData rangeOfData:endTag options:0 range:NSMakeRange(start.location, provData.length - start.location)];
+            if (end.location != NSNotFound) {
+                NSData *xmlData = [provData subdataWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)];
+                id prov = [NSPropertyListSerialization propertyListWithData:xmlData options:0 format:nil error:nil];
+                if ([prov isKindOfClass:NSDictionary.class] && [prov[@"Entitlements"] isKindOfClass:NSDictionary.class]) {
+                    return prov[@"Entitlements"];
+                }
+            }
+        }
+    }
+    return nil;
+}
+
+static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
+                                                      NSString *activeBundlePath,
+                                                      BOOL isExtension,
+                                                      NSURL *legacyExtensionStore) {
+    NSBundle *activeBundle = activeBundlePath.length ? [NSBundle bundleWithPath:activeBundlePath] : nil;
+    NSBundle *appBundle = appBundlePath.length ? [NSBundle bundleWithPath:appBundlePath] : nil;
+    NSString *bundleID = activeBundle.bundleIdentifier;
+    if (!bundleID.length) {
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[activeBundlePath stringByAppendingPathComponent:@"Info.plist"]];
+        bundleID = [info[@"CFBundleIdentifier"] isKindOfClass:NSString.class] ? info[@"CFBundleIdentifier"] : nil;
+    }
+
+    NSDictionary *entitlements = LCReadBundleEntitlements(activeBundle);
+    NSString *teamID = [entitlements[@"com.apple.developer.team-identifier"] isKindOfClass:NSString.class]
+        ? entitlements[@"com.apple.developer.team-identifier"] : nil;
+    NSString *appID = [entitlements[@"application-identifier"] isKindOfClass:NSString.class]
+        ? entitlements[@"application-identifier"] : nil;
+    if (appID && LCIsLiveContainerHostGroup(appID)) appID = nil;
+
+    NSArray *rawGroups = [entitlements[@"keychain-access-groups"] isKindOfClass:NSArray.class]
+        ? entitlements[@"keychain-access-groups"] : nil;
+
+    NSMutableOrderedSet<NSString *> *guestGroups = [NSMutableOrderedSet orderedSet];
+    for (id entry in rawGroups) {
+        if (![entry isKindOfClass:NSString.class] || ![entry length]) continue;
+        if (LCIsLiveContainerHostGroup(entry)) continue;
+        [guestGroups addObject:entry];
+    }
+    if (appID.length) [guestGroups addObject:appID];
+
+    // Check whether the parsed entitlements genuinely belong to this guest binary (not overwritten by LC's profile).
+    BOOL hasAuthenticEntitlements = NO;
+    if (guestGroups.count > 0 && bundleID.length) {
+        if (appID.length && ([appID hasSuffix:bundleID] || [appID isEqualToString:bundleID])) {
+            hasAuthenticEntitlements = YES;
+        } else {
+            for (NSString *g in guestGroups) {
+                if ([g hasSuffix:bundleID]) {
+                    hasAuthenticEntitlements = YES;
+                    break;
+                }
+            }
+        }
+    }
+
+    NSString *defaultGroup = guestGroups.firstObject;
+    if (!defaultGroup.length && bundleID.length) {
+        defaultGroup = teamID.length ? [NSString stringWithFormat:@"%@.%@", teamID, bundleID] : bundleID;
+    }
+
+    LCKeychainContext *ctx = [LCKeychainContext new];
+    ctx.defaultAccessGroup = defaultGroup;
+    ctx.teamIdentifier = teamID;
+    ctx.ownsLegacyEmptyGroup = !isExtension;
+    ctx.legacyExtensionDirectory = legacyExtensionStore;
+
+    if (hasAuthenticEntitlements) {
+        if (defaultGroup.length) [guestGroups addObject:defaultGroup];
+        ctx.allowedAccessGroups = guestGroups.set;
+        ctx.enforceAccessGroups = YES;
+    } else {
+        // Decrypted or ZSign-re-signed IPA without original guest keychain-access-groups:
+        // keep permissive mode for explicit shared groups, while isolating private default groups
+        // between the main app and its PlugIns extensions.
+        ctx.enforceAccessGroups = NO;
+        NSMutableSet<NSString *> *peerPrivate = [NSMutableSet set];
+        if (isExtension && appBundle.bundleIdentifier.length && ![appBundle.bundleIdentifier isEqualToString:bundleID]) {
+            [peerPrivate addObject:appBundle.bundleIdentifier];
+            if (teamID.length) [peerPrivate addObject:[NSString stringWithFormat:@"%@.%@", teamID, appBundle.bundleIdentifier]];
+        } else if (!isExtension && appBundlePath.length) {
+            NSURL *pluginsURL = [NSURL fileURLWithPath:[appBundlePath stringByAppendingPathComponent:@"PlugIns"] isDirectory:YES];
+            NSArray<NSURL *> *plugins = [NSFileManager.defaultManager contentsOfDirectoryAtURL:pluginsURL includingPropertiesForKeys:nil options:0 error:nil];
+            for (NSURL *url in plugins) {
+                if (![url.pathExtension isEqualToString:@"appex"]) continue;
+                NSBundle *extBundle = [NSBundle bundleWithURL:url];
+                if (extBundle.bundleIdentifier.length && ![extBundle.bundleIdentifier isEqualToString:bundleID]) {
+                    [peerPrivate addObject:extBundle.bundleIdentifier];
+                }
+            }
+        }
+        if (peerPrivate.count) ctx.excludedPeerPrivateGroups = peerPrivate.copy;
+    }
+    return ctx;
+}
+
+#pragma mark - Guest Image Filter & Managed Hook Trampolines
 
 static bool LCManagedKeychainGuestImage(const mach_header_u *header) {
     Dl_info info = {};
@@ -59,132 +221,91 @@ static bool LCManagedKeychainGuestImage(const mach_header_u *header) {
     return [path hasPrefix:managedKeychainBundleRoot];
 }
 
-#define KC(key) ((__bridge NSString *)key)
-
-static NSDictionary *LCManagedSystemScope(NSDictionary *selector) {
-    NSMutableDictionary *query = selector.mutableCopy;
-    query[KC(kSecAttrAccessGroup)] = managedLegacyGroup;
-    query[@"alis"] = managedLegacyAlias;
-    query[KC(kSecAttrSynchronizable)] = @NO;
-    return query;
-}
-
-static OSStatus LCManagedSystemFind(NSDictionary *selector, BOOL includeData, NSArray<NSDictionary *> **records) {
-    NSString *itemClass = selector[KC(kSecClass)];
-    NSData *reference = selector[KC(kSecValuePersistentRef)];
-    NSMutableDictionary *query = reference ? [@{KC(kSecValuePersistentRef): reference} mutableCopy] : LCManagedSystemScope(selector).mutableCopy;
-    query[KC(kSecMatchLimit)] = reference || includeData ? KC(kSecMatchLimitOne) : KC(kSecMatchLimitAll);
-    query[KC(kSecReturnAttributes)] = @YES;
-    query[KC(kSecReturnPersistentRef)] = @YES;
-    if (includeData) query[KC(kSecReturnData)] = @YES;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    query[KC(kSecUseAuthenticationUI)] = KC(kSecUseAuthenticationUIFail);
-#pragma clang diagnostic pop
-    CFTypeRef output = NULL;
-    OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)query, &output);
-    id value = CFBridgingRelease(output);
-    if (status != errSecSuccess) return status;
-    NSArray *matches = [value isKindOfClass:NSDictionary.class] ? @[value] : value;
-    if (![matches isKindOfClass:NSArray.class]) return errSecDecode;
-    NSMutableArray *owned = [NSMutableArray arrayWithCapacity:matches.count];
-    NSData *aliasData = [managedLegacyAlias dataUsingEncoding:NSUTF8StringEncoding];
-    for (id entry in matches) {
-        if (![entry isKindOfClass:NSDictionary.class]) return errSecDecode;
-        NSDictionary *record = entry;
-        id alias = record[@"alis"];
-        id resultClass = record[KC(kSecClass)];
-        id resultRef = record[KC(kSecValuePersistentRef)];
-        if ((![alias isEqual:managedLegacyAlias] && ![alias isEqual:aliasData]) ||
-            ![record[KC(kSecAttrAccessGroup)] isEqual:managedLegacyGroup] ||
-            ![record[KC(kSecAttrSynchronizable)] isEqual:@NO] || (resultClass && ![resultClass isEqual:itemClass]) ||
-            (reference && ![resultRef isEqual:reference])) {
-            LCKeychainLogMessage(@"migration-scope", itemClass, errSecMissingEntitlement, @"system-ownership-unverified");
-            return errSecMissingEntitlement;
-        }
-        if (![resultRef isKindOfClass:NSData.class] || ![resultRef length]) return errSecDecode;
-        if (includeData) {
-            id protection = record[KC(kSecAttrAccessible)];
-            id accessControl = record[KC(kSecAttrAccessControl)];
-            BOOL ordinaryProtection = [protection isEqual:KC(kSecAttrAccessibleWhenUnlocked)] ||
-                [protection isEqual:KC(kSecAttrAccessibleAfterFirstUnlock)];
-            id ordinaryACL = ordinaryProtection ? CFBridgingRelease(SecAccessControlCreateWithFlags(NULL,
-                (__bridge CFTypeRef)protection, 0, NULL)) : nil;
-            if (!ordinaryACL || ![ordinaryACL isEqual:accessControl] || record[KC(kSecAttrTokenID)]) {
-                LCKeychainLogMessage(@"legacy-read", itemClass, errSecUnimplemented, @"legacy-protection-not-portable");
-                return errSecUnimplemented;
-            }
-        }
-        NSMutableDictionary *candidate = record.mutableCopy;
-        [candidate removeObjectsForKeys:@[@"alis", KC(kSecAttrAccessControl), KC(kSecAttrAccessGroup)]];
-        candidate[KC(kSecClass)] = itemClass;
-        [owned addObject:candidate];
-    }
-    *records = owned;
-    return owned.count ? errSecSuccess : errSecItemNotFound;
-}
-
-static OSStatus LCManagedSystemRemove(NSString *itemClass, NSData *reference) {
-    NSDictionary *referenceQuery = @{KC(kSecClass): itemClass, KC(kSecValuePersistentRef): reference};
-    NSArray *records = nil;
-    OSStatus status = LCManagedSystemFind(referenceQuery, NO, &records);
-    if (status != errSecSuccess) return status;
-    NSMutableDictionary *query = LCManagedSystemScope(referenceQuery).mutableCopy;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    query[KC(kSecUseAuthenticationUI)] = KC(kSecUseAuthenticationUIFail);
-#pragma clang diagnostic pop
-    status = orig_SecItemDelete((__bridge CFDictionaryRef)query);
-    if (status != errSecSuccess && status != errSecItemNotFound) return status;
-    status = LCManagedSystemFind(referenceQuery, NO, &records);
-    if (status == errSecItemNotFound) return errSecSuccess;
-    return status == errSecSuccess ? errSecNotAvailable : status;
-}
-
 static OSStatus LCManagedAdd(CFDictionaryRef input, CFTypeRef *result) {
-    return LCManagedKeychainPerformMigrating(managedKeychainDirectory, managedKeychainMigration, LCKeychainAdd, input, NULL, result);
+    return LCManagedKeychainPerformWithContext(managedKeychainDirectory, managedKeychainContext, managedKeychainMigration, LCKeychainAdd, input, NULL, result);
 }
 
 static OSStatus LCManagedCopy(CFDictionaryRef input, CFTypeRef *result) {
-    return LCManagedKeychainPerformMigrating(managedKeychainDirectory, managedKeychainMigration, LCKeychainCopy, input, NULL, result);
+    return LCManagedKeychainPerformWithContext(managedKeychainDirectory, managedKeychainContext, managedKeychainMigration, LCKeychainCopy, input, NULL, result);
 }
 
 static OSStatus LCManagedUpdate(CFDictionaryRef input, CFDictionaryRef updates) {
-    return LCManagedKeychainPerformMigrating(managedKeychainDirectory, managedKeychainMigration, LCKeychainUpdate, input, updates, NULL);
+    return LCManagedKeychainPerformWithContext(managedKeychainDirectory, managedKeychainContext, managedKeychainMigration, LCKeychainUpdate, input, updates, NULL);
 }
 
 static OSStatus LCManagedDelete(CFDictionaryRef input) {
-    return LCManagedKeychainPerformMigrating(managedKeychainDirectory, managedKeychainMigration, LCKeychainDelete, input, NULL, NULL);
+    return LCManagedKeychainPerformWithContext(managedKeychainDirectory, managedKeychainContext, managedKeychainMigration, LCKeychainDelete, input, NULL, NULL);
 }
 
 static SecKeyRef LCManagedRandomKey(CFDictionaryRef parameters, CFErrorRef *error) {
-    return LCManagedCreateRandomKey(managedKeychainDirectory, parameters, error);
+    return LCManagedCreateRandomKeyWithContext(managedKeychainDirectory, managedKeychainContext, parameters, error);
 }
 
 static OSStatus LCManagedKeyPair(CFDictionaryRef parameters, SecKeyRef *publicKey, SecKeyRef *privateKey) {
-    return LCManagedGenerateKeyPair(managedKeychainDirectory, parameters, publicKey, privateKey);
+    return LCManagedGenerateKeyPairWithContext(managedKeychainDirectory, managedKeychainContext, parameters, publicKey, privateKey);
+}
+
+static CFDictionaryRef LCManagedHookSecKeyCopyAttributes(SecKeyRef key) {
+    CFDictionaryRef native = orig_SecKeyCopyAttributes ? orig_SecKeyCopyAttributes(key) : NULL;
+    CFDictionaryRef merged = LCManagedCopyKeyAttributes(key, native);
+    if (native) CFRelease(native);
+    return merged;
+}
+
+static CFDataRef LCManagedHookSecKeyCopyExternalRepresentation(SecKeyRef key, CFErrorRef *error) {
+    if (!LCManagedKeyIsExportAllowed(key, error)) {
+        return NULL;
+    }
+    return orig_SecKeyCopyExternalRepresentation ? orig_SecKeyCopyExternalRepresentation(key, error) : NULL;
+}
+
+static CFDataRef LCManagedHookSecKeyCreateSignature(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef dataToSign, CFErrorRef *error) {
+    if (!LCManagedAuthorizePrivateKeyUse(key, error)) {
+        return NULL;
+    }
+    return orig_SecKeyCreateSignature ? orig_SecKeyCreateSignature(key, algorithm, dataToSign, error) : NULL;
+}
+
+static CFDataRef LCManagedHookSecKeyCreateDecryptedData(SecKeyRef key, SecKeyAlgorithm algorithm, CFDataRef ciphertext, CFErrorRef *error) {
+    if (!LCManagedAuthorizePrivateKeyUse(key, error)) {
+        return NULL;
+    }
+    return orig_SecKeyCreateDecryptedData ? orig_SecKeyCreateDecryptedData(key, algorithm, ciphertext, error) : NULL;
+}
+
+static CFDataRef LCManagedHookSecKeyCopyKeyExchangeResult(SecKeyRef privateKey, SecKeyAlgorithm algorithm, SecKeyRef publicKey, CFDictionaryRef parameters, CFErrorRef *error) {
+    if (!LCManagedAuthorizePrivateKeyUse(privateKey, error)) {
+        return NULL;
+    }
+    return orig_SecKeyCopyKeyExchangeResult ? orig_SecKeyCopyKeyExchangeResult(privateKey, algorithm, publicKey, parameters, error) : NULL;
 }
 
 NSURL *LCManagedKeychainActiveDirectory(void) {
     return managedKeychainDirectory;
 }
 
-BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, NSURL *store, NSString *legacyAlias) {
-    if (!bundlePath.isAbsolutePath || !containerPath.isAbsolutePath || !store.isFileURL || !store.path.isAbsolutePath) {
+static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
+                                                  NSString *activeBundlePath,
+                                                  NSString *containerPath,
+                                                  NSURL *store,
+                                                  NSURL *legacyExtensionStore,
+                                                  BOOL isExtension) {
+    if (!appBundlePath.isAbsolutePath || !containerPath.isAbsolutePath || !store.isFileURL || !store.path.isAbsolutePath) {
         LCKeychainLogMessage(@"init", @"none", errSecParam, @"invalid-guest-path");
         return NO;
     }
-    managedKeychainBundleRoot = [bundlePath.stringByResolvingSymlinksInPath stringByAppendingString:@"/"];
+    managedKeychainBundleRoot = [appBundlePath.stringByResolvingSymlinksInPath stringByAppendingString:@"/"];
     managedKeychainDirectory = store;
     managedKeychainMigration = [LCKeychainMigration new];
-    managedKeychainMigration.oldDirectory = [NSURL fileURLWithPath:[containerPath stringByAppendingPathComponent:@"Library/LCManagedKeychain"] isDirectory:YES];
-    // The managed store is the only supported backend. System keychain
-    // fallback and implicit migration are intentionally disabled.
-    managedLegacyGroup = nil;
-    managedLegacyAlias = nil;
+    if (!isExtension) {
+        managedKeychainMigration.oldDirectory = [NSURL fileURLWithPath:[containerPath stringByAppendingPathComponent:@"Library/LCManagedKeychain"] isDirectory:YES];
+    }
+    managedKeychainContext = LCBuildGuestKeychainContext(appBundlePath, activeBundlePath ?: appBundlePath, isExtension, legacyExtensionStore);
 
     LCResolveRealSecurityFunctions();
-    // Only redirect imports from the guest bundle, not LC or OS frameworks.
+    LCInstallLAContextCredentialHook();
+
+    // Only redirect imports from the guest bundle (including PlugIns & Frameworks), not LC or OS frameworks.
     uint32_t before = gRebindCount;
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, LCManagedAdd, LCManagedKeychainGuestImage);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemCopyMatching, LCManagedCopy, LCManagedKeychainGuestImage);
@@ -196,12 +317,28 @@ BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, N
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyGeneratePair, LCManagedKeyPair, LCManagedKeychainGuestImage);
 #pragma clang diagnostic pop
-    if (gRebindCount - before != 7) {
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyAttributes, LCManagedHookSecKeyCopyAttributes, LCManagedKeychainGuestImage);
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyExternalRepresentation, LCManagedHookSecKeyCopyExternalRepresentation, LCManagedKeychainGuestImage);
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateSignature, LCManagedHookSecKeyCreateSignature, LCManagedKeychainGuestImage);
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateDecryptedData, LCManagedHookSecKeyCreateDecryptedData, LCManagedKeychainGuestImage);
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyKeyExchangeResult, LCManagedHookSecKeyCopyKeyExchangeResult, LCManagedKeychainGuestImage);
+    if (gRebindCount - before != 12) {
         LCKeychainLogMessage(@"init", @"none", errSecNotAvailable, @"hook-registration-failed");
         return NO;
     }
     return YES;
 }
+
+BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, NSURL *store, NSString *legacyAlias) {
+    (void)legacyAlias;
+    return LCManagedKeychainHooksInstallInternal(bundlePath, bundlePath, containerPath, store, nil, NO);
+}
+
+BOOL LCManagedKeychainHooksInitForExtension(NSString *appBundlePath, NSString *extensionBundlePath, NSString *containerPath, NSURL *sharedStore, NSURL *legacyExtensionStore) {
+    return LCManagedKeychainHooksInstallInternal(appBundlePath, extensionBundlePath, containerPath, sharedStore, legacyExtensionStore, YES);
+}
+
+#pragma mark - Legacy System Keychain Hooks (Retained for Built-in SideStore compatibility)
 
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     if (!attributes) {
@@ -209,16 +346,13 @@ OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     }
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
     attributesCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    // for keychain deletion in LCUI if not already labeled
     if (!attributesCopy[@"alis"]) {
         attributesCopy[@"alis"] = containerId;
     }
-    
     OSStatus status = orig_SecItemAdd((__bridge CFDictionaryRef)attributesCopy, result);
-    if(status == errSecParam) {
+    if (status == errSecParam) {
         return orig_SecItemAdd(attributes, result);
     }
-
     return status;
 }
 
@@ -229,11 +363,9 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
     OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)queryCopy, result);
-    if(status == errSecParam) {
-        // if this search don't support kSecAttrAccessGroup, we just use the original search
+    if (status == errSecParam) {
         return orig_SecItemCopyMatching(query, result);
     }
-
     return status;
 }
 
@@ -243,30 +375,25 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
     }
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    
     NSMutableDictionary *attrCopy = ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
     attrCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-
     OSStatus status = orig_SecItemUpdate((__bridge CFDictionaryRef)queryCopy, (__bridge CFDictionaryRef)attrCopy);
-
-    if(status == errSecParam) {
+    if (status == errSecParam) {
         return orig_SecItemUpdate(query, attributesToUpdate);
     }
-
     return status;
 }
 
-OSStatus new_SecItemDelete(CFDictionaryRef query){
+OSStatus new_SecItemDelete(CFDictionaryRef query) {
     if (!query) {
         return orig_SecItemDelete(query);
     }
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);
-    if(status == errSecParam) {
+    if (status == errSecParam) {
         return orig_SecItemDelete(query);
     }
-
     return status;
 }
 
@@ -277,14 +404,13 @@ SecKeyRef new_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *erro
     NSMutableDictionary *paramsCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
     paramsCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
     SecKeyRef key = orig_SecKeyCreateRandomKey((__bridge CFDictionaryRef)paramsCopy, error);
-    if(!key) {
+    if (!key) {
         if (error && *error) {
             CFRelease(*error);
             *error = NULL;
         }
         key = orig_SecKeyCreateRandomKey(parameters, error);
     }
-    
     return key;
 }
 
@@ -295,14 +421,13 @@ SecKeyRef new_SecKeyCreateWithData(CFDataRef keyData, CFDictionaryRef parameters
     NSMutableDictionary *paramsCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
     paramsCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
     SecKeyRef key = orig_SecKeyCreateWithData(keyData, (__bridge CFDictionaryRef)paramsCopy, error);
-    if(!key) {
+    if (!key) {
         if (error && *error) {
             CFRelease(*error);
             *error = NULL;
         }
         key = orig_SecKeyCreateWithData(keyData, parameters, error);
     }
-    
     return key;
 }
 
@@ -313,27 +438,24 @@ OSStatus new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
     queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
     OSStatus status = orig_SecKeyGeneratePair((__bridge CFDictionaryRef)queryCopy, publicKey, privateKey);
-    if(status == errSecParam) {
+    if (status == errSecParam) {
         return orig_SecKeyGeneratePair(parameters, publicKey, privateKey);
     }
-    
     return status;
 }
 
-void SecItemGuestHooksInit(void)  {
+void SecItemGuestHooksInit(void) {
     LCResolveRealSecurityFunctions();
-
     containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
     NSDictionary* infoDict = [NSUserDefaults guestContainerInfo];
     int keychainGroupId = [infoDict[@"keychainGroupId"] intValue];
     NSString* groupId = [LCSharedUtils teamIdentifier];
-    if(keychainGroupId == 0) {
+    if (keychainGroupId == 0) {
         accessGroup = [NSString stringWithFormat:@"%@.com.kdt.livecontainer.shared", groupId];
     } else {
         accessGroup = [NSString stringWithFormat:@"%@.com.kdt.livecontainer.shared.%d", groupId, keychainGroupId];
     }
-    
-    // check if the keychain access group is available
+
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrAccount: @"NonExistentKey",
@@ -341,13 +463,13 @@ void SecItemGuestHooksInit(void)  {
         (__bridge id)kSecAttrAccessGroup: accessGroup,
         (__bridge id)kSecReturnData: @NO
     };
-    
+
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
-    if(status == errSecMissingEntitlement) {
+    if (status == errSecMissingEntitlement) {
         NSLog(@"[LC] failed to access keychain access group %@", accessGroup);
         return;
     }
-    
+
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, new_SecItemAdd, nil);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemCopyMatching, new_SecItemCopyMatching, nil);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemUpdate, new_SecItemUpdate, nil);
