@@ -143,8 +143,14 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
 @interface LCKeychainKeybag () {
     uint8_t _afuKey[32];
     BOOL _hasAFUKey;
+    ino_t _afuInode;
+    time_t _afuMtimeSec;
+    long _afuMtimeNsec;
     uint8_t _unlockedKey[32];
     BOOL _hasUnlockedKey;
+    ino_t _unlockedInode;
+    time_t _unlockedMtimeSec;
+    long _unlockedMtimeNsec;
 }
 @property(nonatomic, copy) NSURL *directory;
 @property(nonatomic, strong) NSLock *keyLock;
@@ -282,6 +288,9 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
                    unlockedOnly:(BOOL)unlockedOnly
                       outBuffer:(uint8_t *)outBuffer
                        hasKeyIn:(BOOL *)hasKeyFlag
+                        inodeIn:(ino_t *)inodeRef
+                     mtimeSecIn:(time_t *)mtimeSecRef
+                    mtimeNsecIn:(long *)mtimeNsecRef
                          reason:(NSString **)reason {
     NSURL *url = [self.directory URLByAppendingPathComponent:filename];
     if (unlockedOnly && [LCKeychainKeybag isSoftwareLockedForDirectory:self.directory]) {
@@ -292,7 +301,10 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
     if (*hasKeyFlag) {
         // Verify file wasn't externally replaced/deleted (e.g. backup restore or directory reset).
         struct stat st;
-        if (lstat(url.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode)) {
+        if (lstat(url.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_ino == *inodeRef &&
+            st.st_mtimespec.tv_sec == *mtimeSecRef &&
+            st.st_mtimespec.tv_nsec == *mtimeNsecRef) {
             return errSecSuccess;
         }
         LCKeychainZeroMemory(outBuffer, LCKeychainKeyLength);
@@ -318,6 +330,12 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
             return errSecDecode;
         }
         memcpy(outBuffer, keyData.bytes, LCKeychainKeyLength);
+        struct stat st;
+        if (lstat(url.fileSystemRepresentation, &st) == 0) {
+            *inodeRef = st.st_ino;
+            *mtimeSecRef = st.st_mtimespec.tv_sec;
+            *mtimeNsecRef = st.st_mtimespec.tv_nsec;
+        }
         *hasKeyFlag = YES;
         return errSecSuccess;
     }
@@ -351,6 +369,12 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
                 break;
             }
             memcpy(outBuffer, keyData.bytes, LCKeychainKeyLength);
+            struct stat st;
+            if (lstat(url.fileSystemRepresentation, &st) == 0) {
+                *inodeRef = st.st_ino;
+                *mtimeSecRef = st.st_mtimespec.tv_sec;
+                *mtimeNsecRef = st.st_mtimespec.tv_nsec;
+            }
             *hasKeyFlag = YES;
             break;
         }
@@ -379,6 +403,12 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
         }
         memcpy(outBuffer, generated, LCKeychainKeyLength);
         LCKeychainZeroMemory(generated, sizeof(generated));
+        struct stat st;
+        if (lstat(url.fileSystemRepresentation, &st) == 0) {
+            *inodeRef = st.st_ino;
+            *mtimeSecRef = st.st_mtimespec.tv_sec;
+            *mtimeNsecRef = st.st_mtimespec.tv_nsec;
+        }
         *hasKeyFlag = YES;
     } while (0);
     close(lockFd);
@@ -391,12 +421,18 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
                                unlockedOnly:NO
                                   outBuffer:_afuKey
                                    hasKeyIn:&_hasAFUKey
+                                    inodeIn:&_afuInode
+                                 mtimeSecIn:&_afuMtimeSec
+                                mtimeNsecIn:&_afuMtimeNsec
                                      reason:reason];
     if (st == errSecSuccess) {
         st = [self loadOrCreateKeyFile:@"keybag-unlocked.plist"
                           unlockedOnly:YES
                              outBuffer:_unlockedKey
                               hasKeyIn:&_hasUnlockedKey
+                               inodeIn:&_unlockedInode
+                            mtimeSecIn:&_unlockedMtimeSec
+                           mtimeNsecIn:&_unlockedMtimeNsec
                                 reason:reason];
     }
     [self.keyLock unlock];
@@ -418,6 +454,9 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
                      unlockedOnly:YES
                         outBuffer:_unlockedKey
                          hasKeyIn:&_hasUnlockedKey
+                          inodeIn:&_unlockedInode
+                       mtimeSecIn:&_unlockedMtimeSec
+                      mtimeNsecIn:&_unlockedMtimeNsec
                            reason:nil];
     }
     BOOL available = (bucket == LCKeychainProtectionBucketAfterFirstUnlock) ? _hasAFUKey : _hasUnlockedKey;

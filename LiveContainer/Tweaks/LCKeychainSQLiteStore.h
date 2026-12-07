@@ -93,6 +93,12 @@ NS_ASSUME_NONNULL_BEGIN
                                bucket:(LCKeychainProtectionBucket)bucket
                               aclData:(nullable NSData *)aclData;
 
+/// Flush and truncate SQLite WAL into keychain-v3.sqlite3 before backup/export.
++ (void)checkpointStoreAtDirectory:(NSURL *)directory;
+
+/// Rebind BiometryCurrentSet domain state snapshots to the current device after restoring a cross-device backup.
++ (void)adaptBiometryDomainStateForRestoredDirectory:(NSURL *)directory;
+
 @end
 
 NS_ASSUME_NONNULL_END

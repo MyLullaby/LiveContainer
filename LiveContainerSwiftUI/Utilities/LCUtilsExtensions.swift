@@ -81,7 +81,11 @@ extension LCUtils {
 
     /// Recursively copies regular files, directories, and in-root symlinks while skipping
     /// special files (sockets/FIFOs) and symlinks escaping the source root.
-    private static func copyDirectorySafely(from sourceDir: URL, to destDir: URL) throws {
+    private static func copyDirectorySafely(
+        from sourceDir: URL,
+        to destDir: URL,
+        skipTransientKeychainFiles: Bool = false
+    ) throws {
         let fm = FileManager.default
         let resolvedSourceRoot = sourceDir.resolvingSymlinksInPath()
         let rootPrefix = resolvedSourceRoot.path.hasSuffix("/") ? resolvedSourceRoot.path : resolvedSourceRoot.path + "/"
@@ -89,18 +93,27 @@ extension LCUtils {
 
         guard let enumerator = fm.enumerator(
             at: resolvedSourceRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
             options: []
         ) else {
             return
         }
 
         for case let itemURL as URL in enumerator {
-            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             let itemPath = itemURL.path
             guard itemPath.hasPrefix(rootPrefix) else { continue }
             let relativePath = String(itemPath.dropFirst(rootPrefix.count))
             guard !relativePath.isEmpty else { continue }
+            if skipTransientKeychainFiles, values.isRegularFile == true {
+                let name = itemURL.lastPathComponent
+                if name.hasSuffix(".lock") || name.hasSuffix("-shm") {
+                    continue
+                }
+                if name.hasSuffix("-wal"), (values.fileSize ?? 0) == 0 {
+                    continue
+                }
+            }
             let targetURL = destDir.appendingPathComponent(relativePath)
 
             if values.isSymbolicLink == true {
@@ -349,8 +362,9 @@ extension LCUtils {
 
                     var hasManagedKeychain = false
                     if let keychainURL = container.managedKeychainURL, fm.fileExists(atPath: keychainURL.path) {
+                        LCManagedKeychainCheckpoint(keychainURL)
                         let destKeychain = keychainsRoot.appendingPathComponent(container.folderName)
-                        try copyDirectorySafely(from: keychainURL, to: destKeychain)
+                        try copyDirectorySafely(from: keychainURL, to: destKeychain, skipTransientKeychainFiles: true)
                         hasManagedKeychain = true
                     }
 
@@ -588,11 +602,12 @@ extension LCUtils {
                     let stagedKeychain = targetKeychainURL.deletingLastPathComponent()
                         .appendingPathComponent(".LCKeychainRestore-\(UUID().uuidString)")
                     defer { try? fm.removeItem(at: stagedKeychain) }
-                    try copyDirectorySafely(from: sourceKeychainURL, to: stagedKeychain)
+                    try copyDirectorySafely(from: sourceKeychainURL, to: stagedKeychain, skipTransientKeychainFiles: true)
                     if fm.fileExists(atPath: targetKeychainURL.path) {
                         try fm.removeItem(at: targetKeychainURL)
                     }
                     try fm.moveItem(at: stagedKeychain, to: targetKeychainURL)
+                    LCManagedKeychainAdaptAfterRestore(targetKeychainURL)
                 } else if fm.fileExists(atPath: targetKeychainURL.path) {
                     // Prevent stale credentials from an overwritten container leaking into this container.
                     try fm.removeItem(at: targetKeychainURL)

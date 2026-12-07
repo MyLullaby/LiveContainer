@@ -2185,3 +2185,11 @@ OSStatus LCManagedGenerateKeyPairWithContext(NSURL *directory, LCKeychainContext
     else CFRelease(private);
     return errSecSuccess;
 }
+
+void LCManagedKeychainCheckpoint(NSURL *directory) {
+    [LCKeychainSQLiteStore checkpointStoreAtDirectory:directory];
+}
+
+void LCManagedKeychainAdaptAfterRestore(NSURL *directory) {
+    [LCKeychainSQLiteStore adaptBiometryDomainStateForRestoredDirectory:directory];
+}

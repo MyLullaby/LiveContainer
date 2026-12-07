@@ -133,7 +133,7 @@ static void LCKeychainApplyAFUProtection(NSURL *url) {
 
 - (void)close {
     if (_db) {
-        sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
+        sqlite3_wal_checkpoint_v2(_db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
         sqlite3_close_v2(_db);
         _db = NULL;
     }
@@ -848,6 +848,81 @@ static NSData *LCReadLegacyPlistFile(NSURL *url, OSStatus *status, NSString **re
         }
     }
     return errSecSuccess;
+}
+
+#pragma mark - Backup Checkpoint & Cross-Device Biometry Adaptation
+
++ (void)checkpointStoreAtDirectory:(NSURL *)directory {
+    if (!directory) return;
+    NSURL *dbURL = [directory URLByAppendingPathComponent:@"keychain-v3.sqlite3"];
+    struct stat st;
+    if (lstat(dbURL.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbURL.fileSystemRepresentation, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK && db) {
+        sqlite3_busy_timeout(db, 3000);
+        sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+        sqlite3_close_v2(db);
+    }
+}
+
++ (void)adaptBiometryDomainStateForRestoredDirectory:(NSURL *)directory {
+    if (!directory) return;
+    NSURL *dbURL = [directory URLByAppendingPathComponent:@"keychain-v3.sqlite3"];
+    struct stat st;
+    if (lstat(dbURL.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbURL.fileSystemRepresentation, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close_v2(db);
+        return;
+    }
+    sqlite3_busy_timeout(db, 3000);
+    NSData *currentDomainState = [LCKeychainACL currentBiometryDomainState];
+
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_stmt *selStmt = NULL;
+        NSMutableArray<NSArray *> *updates = [NSMutableArray array];
+        if (sqlite3_prepare_v2(db, "SELECT ref, acl_policy_plist FROM items WHERE acl_policy_plist IS NOT NULL;", -1, &selStmt, NULL) == SQLITE_OK) {
+            while (sqlite3_step(selStmt) == SQLITE_ROW) {
+                NSData *ref = LCColumnBlob(selStmt, 0);
+                NSData *policyBlob = LCColumnBlob(selStmt, 1);
+                if (!ref.length || !policyBlob.length) continue;
+                id parsed = [NSPropertyListSerialization propertyListWithData:policyBlob options:0 format:nil error:nil];
+                if (![parsed isKindOfClass:NSDictionary.class]) continue;
+                NSDictionary *policy = parsed;
+                if (![policy[@"biometryCurrentSet"] boolValue]) continue;
+                NSMutableDictionary *updated = policy.mutableCopy;
+                if (currentDomainState.length) {
+                    updated[@"biometryDomainState"] = currentDomainState;
+                } else {
+                    [updated removeObjectForKey:@"biometryDomainState"];
+                }
+                NSData *encoded = [NSPropertyListSerialization dataWithPropertyList:updated
+                                                                             format:NSPropertyListBinaryFormat_v1_0
+                                                                            options:0
+                                                                              error:nil];
+                if (encoded) [updates addObject:@[ref, encoded]];
+            }
+            sqlite3_finalize(selStmt);
+        }
+
+        if (updates.count) {
+            sqlite3_stmt *updStmt = NULL;
+            if (sqlite3_prepare_v2(db, "UPDATE items SET acl_policy_plist = ? WHERE ref = ?;", -1, &updStmt, NULL) == SQLITE_OK) {
+                for (NSArray *pair in updates) {
+                    sqlite3_reset(updStmt);
+                    sqlite3_clear_bindings(updStmt);
+                    LCBindNullableBlob(updStmt, 1, pair[1]);
+                    LCBindNullableBlob(updStmt, 2, pair[0]);
+                    sqlite3_step(updStmt);
+                }
+                sqlite3_finalize(updStmt);
+            }
+        }
+        sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    }
+
+    sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+    sqlite3_close_v2(db);
 }
 
 @end

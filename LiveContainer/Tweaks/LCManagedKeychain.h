@@ -65,4 +65,8 @@ CFDictionaryRef _Nullable LCManagedCopyKeyAttributes(SecKeyRef key, CFDictionary
 BOOL LCManagedKeyIsExportAllowed(SecKeyRef key, CFErrorRef _Nullable * _Nullable error);
 BOOL LCManagedAuthorizePrivateKeyUse(SecKeyRef key, CFErrorRef _Nullable * _Nullable error);
 
+/// Backup / restore helpers: flush SQLite WAL before export, and adapt BiometryCurrentSet to target device after restore.
+void LCManagedKeychainCheckpoint(NSURL *directory);
+void LCManagedKeychainAdaptAfterRestore(NSURL *directory);
+
 NS_ASSUME_NONNULL_END
