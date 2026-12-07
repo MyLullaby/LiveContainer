@@ -132,7 +132,7 @@ void LCDebugLogMessage(NSString *category, NSString *format, ...) {
 }
 
 void LCKeychainLogMessage(NSString *operation, NSString *itemClass, int status, NSString *reason) {
-    if (status == errSecSuccess || status == errSecItemNotFound) return;
+    if (status == errSecSuccess || status == errSecItemNotFound || status == errSecDuplicateItem) return;
     LCAppendLog(@"keychain.log", @"LCKeychain",
                 [NSString stringWithFormat:@"op=%@ class=%@ status=%d reason=%@", operation, itemClass, status, reason], NO);
 }
