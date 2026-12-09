@@ -166,11 +166,10 @@ void initDead10ccFix(void) {
             sqlite3LockStateFn = (int (*)(char*, int))dlsym(RTLD_DEFAULT, "_sqlite3_lockstate");
         });
         int sqlite_lock = sqlite3LockStateFn ? sqlite3LockStateFn(path_c, pid) : -1;
-        if (sqlite_lock == 0) {
-            continue;
-        }
+        // Mark unlocked SQLite databases too: the guest keeps writing in the background and may lock
+        // them after this scan. Once marked, later scans skip them via the xattr check above.
 
-        if (sqlite_lock == 1) {
+        if (sqlite_lock == 0 || sqlite_lock == 1) {
             [lockedFilePaths addObject:path];
         } else {
             int fd = open(path_c, O_RDONLY | O_NOCTTY);
@@ -223,11 +222,11 @@ void initDead10ccFix(void) {
                 class_addMethod(Dead10ccFix.class, sel, method_getImplementation(method), method_getTypeEncoding(method));
             }
         }
+        // Mark files as soon as we enter background; waiting until background tasks finish races with suspension.
+        [self handleAppDidEnterBackgroundReal];
         // this will call _UIApplicationCallWhenBackgroundTaskCountReachesZero which calls _terminateWithStatus: when no background tasks are left
         if ([self respondsToSelector:@selector(_handleTaskCompletionAndTerminate:)]) {
             [self _handleTaskCompletionAndTerminate:self];
-        } else {
-            [self handleAppDidEnterBackgroundReal];
         }
     };
     if ([NSThread isMainThread]) {
