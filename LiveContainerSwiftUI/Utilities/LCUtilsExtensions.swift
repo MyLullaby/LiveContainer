@@ -23,6 +23,7 @@ struct LCGuestBackupContainerSnapshot: Sendable {
     let spoofIdentifierForVendor: Bool
     let spoofedIdentifier: String?
     let deviceSpoofingEnabled: Bool
+    let deviceSpoofModelEnabled: Bool
     let deviceSpoofProfile: String
     let deviceSpoofIDFA: String
     let deviceSpoofDeviceName: String
@@ -353,6 +354,7 @@ extension LCUtils {
                         containerPlist["spoofedIdentifierForVendor"] = spoofedIDFV
                     }
                     containerPlist["deviceSpoofingEnabled"] = container.deviceSpoofingEnabled
+                    containerPlist["deviceSpoofModelEnabled"] = container.deviceSpoofModelEnabled
                     containerPlist["deviceSpoofProfile"] = container.deviceSpoofProfile
                     containerPlist["deviceSpoofIDFA"] = container.deviceSpoofIDFA
                     containerPlist["deviceSpoofDeviceName"] = container.deviceSpoofDeviceName

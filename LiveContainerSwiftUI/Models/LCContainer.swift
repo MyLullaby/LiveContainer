@@ -21,6 +21,7 @@ class LCContainer : ObservableObject, Hashable {
     @Published var isolateAppGroup : Bool
 
     static let availableDeviceProfiles: [String] = [
+        "iPhone Duo",
         "iPhone 17 Pro Max",
         "iPhone 17 Pro",
         "iPhone 17",
@@ -52,6 +53,7 @@ class LCContainer : ObservableObject, Hashable {
             }
         }
     }
+    @Published var deviceSpoofModelEnabled: Bool = false
     @Published var deviceSpoofProfile: String = "iPhone 16 Pro"
     @Published var deviceSpoofIDFA: String = ""
     @Published var deviceSpoofDeviceName: String = ""
@@ -195,6 +197,7 @@ class LCContainer : ObservableObject, Hashable {
             spoofIdentifierForVendor = plistInfo["spoofIdentifierForVendor"] as? Bool ?? false
         }
         deviceSpoofingEnabled = plistInfo["deviceSpoofingEnabled"] as? Bool ?? false
+        deviceSpoofModelEnabled = plistInfo["deviceSpoofModelEnabled"] as? Bool ?? deviceSpoofingEnabled
         if let profile = plistInfo["deviceSpoofProfile"] as? String, !profile.isEmpty {
             deviceSpoofProfile = profile
         } else {
@@ -241,6 +244,7 @@ class LCContainer : ObservableObject, Hashable {
             "isolateAppGroup" : isolateAppGroup,
             "spoofIdentifierForVendor": spoofIdentifierForVendor,
             "deviceSpoofingEnabled": deviceSpoofingEnabled,
+            "deviceSpoofModelEnabled": deviceSpoofModelEnabled,
             "deviceSpoofProfile": deviceSpoofProfile,
             "deviceSpoofIDFA": deviceSpoofIDFA,
             "deviceSpoofDeviceName": deviceSpoofDeviceName,

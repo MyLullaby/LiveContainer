@@ -675,40 +675,50 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         }
     }
     
-    if(!isSideStore && [guestContainerInfo[@"deviceSpoofingEnabled"] boolValue]) {
+    BOOL spoofFingerprint = [guestContainerInfo[@"deviceSpoofingEnabled"] boolValue];
+    BOOL spoofModel = guestContainerInfo[@"deviceSpoofModelEnabled"]
+        ? [guestContainerInfo[@"deviceSpoofModelEnabled"] boolValue]
+        : spoofFingerprint;
+    if(!isSideStore && (spoofFingerprint || spoofModel)) {
         LCDeviceSpoofingBeginConfiguration();
         LCSetDeviceSpoofingEnabled(NO);
-        NSString *profileName = [guestContainerInfo[@"deviceSpoofProfile"] isKindOfClass:NSString.class]
-            ? guestContainerInfo[@"deviceSpoofProfile"]
-            : @"iPhone 16 Pro";
-        LCSetDeviceProfile(profileName.length > 0 ? profileName : @"iPhone 16 Pro");
+        LCSetModelSpoofingEnabled(spoofModel);
+        LCSetFingerprintSpoofingEnabled(spoofFingerprint);
+        if (spoofModel) {
+            NSString *profileName = [guestContainerInfo[@"deviceSpoofProfile"] isKindOfClass:NSString.class]
+                ? guestContainerInfo[@"deviceSpoofProfile"]
+                : @"iPhone 16 Pro";
+            LCSetDeviceProfile(profileName.length > 0 ? profileName : @"iPhone 16 Pro");
+            NSString *deviceName = guestContainerInfo[@"deviceSpoofDeviceName"];
+            if ([deviceName isKindOfClass:NSString.class] && deviceName.length > 0) {
+                LCSetSpoofedDeviceName(deviceName);
+            }
+        }
         if ([guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
             NSString *idfv = guestContainerInfo[@"spoofedIdentifierForVendor"];
             if ([idfv isKindOfClass:NSString.class] && idfv.length > 0) {
                 LCSetSpoofedVendorID(idfv);
             }
         }
-        NSString *idfa = guestContainerInfo[@"deviceSpoofIDFA"];
-        if ([idfa isKindOfClass:NSString.class] && idfa.length > 0) {
-            LCSetSpoofedAdvertisingID(idfa);
-        } else {
-            LCSetSpoofedAdvertisingID(LCGenerateRandomUUID());
-        }
-        NSString *deviceName = guestContainerInfo[@"deviceSpoofDeviceName"];
-        if ([deviceName isKindOfClass:NSString.class] && deviceName.length > 0) {
-            LCSetSpoofedDeviceName(deviceName);
-        }
-        BOOL spoofExtras = guestContainerInfo[@"deviceSpoofFingerprintExtras"] ? [guestContainerInfo[@"deviceSpoofFingerprintExtras"] boolValue] : YES;
-        if (spoofExtras) {
-            LCRandomizeBattery();
-            LCRandomizeBrightness();
-            LCRandomizeUptime();
-            LCSetProximitySpoofingEnabled(YES);
-            LCSetOrientationSpoofingEnabled(YES);
-            LCSetGyroscopeSpoofingEnabled(YES);
-            LCSetCanvasFingerprintProtectionEnabled(YES);
-            LCSetUserAgentSpoofingEnabled(YES);
-            LCUpdateUserAgentForProfile();
+        if (spoofFingerprint) {
+            NSString *idfa = guestContainerInfo[@"deviceSpoofIDFA"];
+            if ([idfa isKindOfClass:NSString.class] && idfa.length > 0) {
+                LCSetSpoofedAdvertisingID(idfa);
+            } else {
+                LCSetSpoofedAdvertisingID(LCGenerateRandomUUID());
+            }
+            BOOL spoofExtras = guestContainerInfo[@"deviceSpoofFingerprintExtras"] ? [guestContainerInfo[@"deviceSpoofFingerprintExtras"] boolValue] : YES;
+            if (spoofExtras) {
+                LCRandomizeBattery();
+                LCRandomizeBrightness();
+                LCRandomizeUptime();
+                LCSetProximitySpoofingEnabled(YES);
+                LCSetOrientationSpoofingEnabled(YES);
+                LCSetGyroscopeSpoofingEnabled(YES);
+                LCSetCanvasFingerprintProtectionEnabled(YES);
+                LCSetUserAgentSpoofingEnabled(YES);
+                LCUpdateUserAgentForProfile();
+            }
         }
         LCDeviceSpoofingEndConfiguration();
         LCSetDeviceSpoofingEnabled(YES);

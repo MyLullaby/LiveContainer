@@ -128,11 +128,11 @@ struct LCContainerView : View {
                 }
                 
                 Section {
-                    Toggle("设备指纹伪装", isOn: $container.deviceSpoofingEnabled)
-                        .onChange(of: container.deviceSpoofingEnabled) { _ in
+                    Toggle("机型伪装", isOn: $container.deviceSpoofModelEnabled)
+                        .onChange(of: container.deviceSpoofModelEnabled) { _ in
                             saveContainer()
                         }
-                    if container.deviceSpoofingEnabled {
+                    if container.deviceSpoofModelEnabled {
                         Picker("伪装机型", selection: $container.deviceSpoofProfile) {
                             ForEach(LCContainer.availableDeviceProfiles, id: \.self) { profile in
                                 Text(profile).tag(profile)
@@ -149,6 +149,17 @@ struct LCContainerView : View {
                                     saveContainer()
                                 }
                         }
+                    }
+                } footer: {
+                    Text("按当前容器独立伪装机型标识、硬件型号、系统版本、内存 / CPU 与屏幕尺寸。")
+                }
+
+                Section {
+                    Toggle("设备指纹伪装", isOn: $container.deviceSpoofingEnabled)
+                        .onChange(of: container.deviceSpoofingEnabled) { _ in
+                            saveContainer()
+                        }
+                    if container.deviceSpoofingEnabled {
                         HStack {
                             Text("IDFA")
                             Spacer()
@@ -171,7 +182,7 @@ struct LCContainerView : View {
                             }
                     }
                 } footer: {
-                    Text("按当前容器独立伪装机型、硬件参数、系统版本、IDFA 及运行指纹，配合随机 IDFV 与独立模拟钥匙串实现多账号防关联隔离。")
+                    Text("按当前容器独立伪装 IDFA 及运行指纹，配合随机 IDFV 与独立模拟钥匙串实现多账号防关联隔离。")
                 }
 
                 Section {

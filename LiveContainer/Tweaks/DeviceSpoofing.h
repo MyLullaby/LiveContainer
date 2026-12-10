@@ -34,6 +34,8 @@ typedef struct {
 } LCDeviceProfile;
 
 // Available device profiles - iOS 26.x / 18.x / 17.x compatible
+// iOS 27.x - iPhone Duo
+extern const LCDeviceProfile kDeviceProfileiPhoneDuo;
 // iOS 26.x - iPhone 17 Series
 extern const LCDeviceProfile kDeviceProfileiPhone17ProMax;
 extern const LCDeviceProfile kDeviceProfileiPhone17Pro;
@@ -60,6 +62,8 @@ void LCDeviceSpoofingEndConfiguration(void);
 // Configuration functions
 void LCSetDeviceSpoofingEnabled(BOOL enabled);
 BOOL LCIsDeviceSpoofingEnabled(void);
+void LCSetModelSpoofingEnabled(BOOL enabled);       // Model/profile-derived hooks only
+void LCSetFingerprintSpoofingEnabled(BOOL enabled); // Fixed/random fingerprint hooks only
 
 void LCSetDeviceProfile(NSString *profileName);
 NSString *LCGetCurrentDeviceProfile(void);

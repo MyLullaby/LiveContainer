@@ -597,6 +597,7 @@ struct LCAppSettingsView: View {
                         spoofIdentifierForVendor: container.spoofIdentifierForVendor,
                         spoofedIdentifier: container.spoofedIdentifier,
                         deviceSpoofingEnabled: container.deviceSpoofingEnabled,
+                        deviceSpoofModelEnabled: container.deviceSpoofModelEnabled,
                         deviceSpoofProfile: container.deviceSpoofProfile,
                         deviceSpoofIDFA: container.deviceSpoofIDFA,
                         deviceSpoofDeviceName: container.deviceSpoofDeviceName,

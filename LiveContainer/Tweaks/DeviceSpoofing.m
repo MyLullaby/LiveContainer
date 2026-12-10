@@ -160,6 +160,26 @@ const LCDeviceProfile kDeviceProfileiPhone16e = {
     .gpuName = "Apple A18 GPU"
 };
 
+// iPhone Duo: identifier/board/memory class/main screen from Xcode device_traits + simdevicetype; OS build from Apple's 27.2.1 release for iPhone19,4.
+const LCDeviceProfile kDeviceProfileiPhoneDuo = {
+    .modelIdentifier = "iPhone19,4",
+    .hardwareModel = "V68AP",
+    .marketingName = "iPhone Duo",
+    .systemVersion = "27.2.1",
+    .buildVersion = "24B91034",
+    .kernelVersion = "Darwin Kernel Version 27.2.0: Thu Oct 15 00:02:46 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8160",
+    .kernelRelease = "27.2.0",
+    .physicalMemory = 12884901888ULL,
+    .cpuCoreCount = 6,
+    .performanceCores = 2,
+    .efficiencyCores = 4,
+    .screenScale = 3.0,
+    .screenWidth = 466,
+    .screenHeight = 678,
+    .chipName = "Apple A20 Pro",
+    .gpuName = "Apple A20 Pro GPU"
+};
+
 // Compatibility aliases for existing UI options. Kept deterministic; no speculative OS build data.
 const LCDeviceProfile kDeviceProfileiPhone17ProMax = {
     .modelIdentifier = "iPhone18,2",
@@ -361,6 +381,8 @@ const LCDeviceProfile kDeviceProfileiPhone13Pro = {
 //   global-object mutation while hooked code is executing.
 
 static _Atomic BOOL g_deviceSpoofingEnabled = NO;
+static _Atomic BOOL g_modelSpoofingEnabled = NO;
+static _Atomic BOOL g_fingerprintSpoofingEnabled = NO;
 static _Atomic BOOL g_deviceSpoofingConfigLocked = NO;
 static _Atomic BOOL g_deviceSpoofingConfigLockLogged = NO;
 static pthread_mutex_t g_deviceSpoofingConfigLock;
@@ -720,6 +742,14 @@ static inline BOOL LCDeviceSpoofingIsActive(void) {
     return g_deviceSpoofingEnabled;
 }
 
+static inline BOOL LCModelSpoofingIsActive(void) {
+    return g_deviceSpoofingEnabled && g_modelSpoofingEnabled;
+}
+
+static inline BOOL LCFingerprintSpoofingIsActive(void) {
+    return g_deviceSpoofingEnabled && g_fingerprintSpoofingEnabled;
+}
+
 static const char *LCSpoofedMachineModel(void) {
     if (g_customDeviceModel.length > 0) return g_customDeviceModel.UTF8String;
     if (g_currentProfile) return g_currentProfile->modelIdentifier;
@@ -837,7 +867,7 @@ static BOOL LCIsBlockedProbeURLScheme(NSString *scheme) {
 }
 
 static BOOL LCShouldBlockURLScheme(NSURL *url) {
-    if (!LCDeviceSpoofingIsActive()) return NO;
+    if (!LCFingerprintSpoofingIsActive()) return NO;
     if (![url isKindOfClass:[NSURL class]]) return NO;
     NSString *scheme = url.scheme;
     if (scheme.length == 0) return NO;
@@ -1749,7 +1779,7 @@ static NSString *LCSpoofedVendorIdentifierString(void) {
 }
 
 static NSString *LCSpoofedHostNameString(void) {
-    if (!LCDeviceSpoofingIsActive()) return nil;
+    if (!LCModelSpoofingIsActive()) return nil;
     if (g_customDeviceName.length > 0) {
         NSString *normalizedCustom = LCNormalizedHostNameCandidate(g_customDeviceName);
         if (normalizedCustom.length > 0) {
@@ -1766,7 +1796,7 @@ static NSString *LCSpoofedHostNameString(void) {
 }
 
 static NSString *LCSpoofedBootSessionUUIDString(void) {
-    if (!LCDeviceSpoofingIsActive()) return nil;
+    if (!LCFingerprintSpoofingIsActive()) return nil;
 
     NSString *explicitUUID = LCNormalizedUUIDString(g_spoofedInstallationID);
     if (explicitUUID.length > 0) return explicitUUID;
@@ -2262,38 +2292,38 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
                    strcmp(name, "machdep.cpu.brand_string") == 0) {
             const char *value = LCSpoofedChipName();
             if (value) return LCWriteCStringValue(oldp, oldlenp, value);
-        } else if (strcmp(name, "hw.cputype") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.cputype") == 0) {
             return LCWriteU32Value(oldp, oldlenp, (uint32_t)CPU_TYPE_ARM64);
-        } else if (strcmp(name, "hw.cpusubtype") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.cpusubtype") == 0) {
             return LCWriteU32Value(oldp, oldlenp, LCSpoofedCPUSubtype());
-        } else if (strcmp(name, "hw.cpufamily") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.cpufamily") == 0) {
             return LCWriteU32Value(oldp, oldlenp, LCSpoofedCPUFamily());
-        } else if (strcmp(name, "hw.cpufrequency") == 0 || strcmp(name, "hw.cpufrequency_max") == 0 ||
-                   strcmp(name, "hw.cpufrequency_min") == 0) {
+        } else if (LCModelSpoofingIsActive() && (strcmp(name, "hw.cpufrequency") == 0 || strcmp(name, "hw.cpufrequency_max") == 0 ||
+                   strcmp(name, "hw.cpufrequency_min") == 0)) {
             uint64_t baseHz = LCSpoofedCPUFrequencyHz();
             if (strcmp(name, "hw.cpufrequency_min") == 0) {
                 baseHz = (uint64_t)((double)baseHz * 0.4);
             }
             return LCWriteU64Value(oldp, oldlenp, baseHz);
-        } else if (strcmp(name, "hw.cachelinesize") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.cachelinesize") == 0) {
             uint32_t l1i = 0, l1d = 0, l2 = 0, line = 0;
             LCSpoofedCacheValues(&l1i, &l1d, &l2, &line);
             return LCWriteU32Value(oldp, oldlenp, line);
-        } else if (strcmp(name, "hw.l1icachesize") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.l1icachesize") == 0) {
             uint32_t l1i = 0, l1d = 0, l2 = 0, line = 0;
             LCSpoofedCacheValues(&l1i, &l1d, &l2, &line);
             return LCWriteU32Value(oldp, oldlenp, l1i);
-        } else if (strcmp(name, "hw.l1dcachesize") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.l1dcachesize") == 0) {
             uint32_t l1i = 0, l1d = 0, l2 = 0, line = 0;
             LCSpoofedCacheValues(&l1i, &l1d, &l2, &line);
             return LCWriteU32Value(oldp, oldlenp, l1d);
-        } else if (strcmp(name, "hw.l2cachesize") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.l2cachesize") == 0) {
             uint32_t l1i = 0, l1d = 0, l2 = 0, line = 0;
             LCSpoofedCacheValues(&l1i, &l1d, &l2, &line);
             return LCWriteU32Value(oldp, oldlenp, l2);
-        } else if (strncmp(name, "hw.optional.", 12) == 0) {
+        } else if (LCModelSpoofingIsActive() && strncmp(name, "hw.optional.", 12) == 0) {
             return LCWriteU32Value(oldp, oldlenp, LCSpoofedOptionalCPUFeature(name) ? 1U : 0U);
-        } else if (strcmp(name, "hw.cpu.features") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "hw.cpu.features") == 0) {
             const char *value = LCSpoofedCPUFeatures();
             if (value) return LCWriteCStringValue(oldp, oldlenp, value);
         } else if (strcmp(name, "hw.memsize") == 0) {
@@ -2302,7 +2332,7 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
         } else if (strcmp(name, "hw.physmem") == 0) {
             uint64_t value = LCSpoofedPhysicalMemory();
             if (value > 0) return LCWriteU32Value(oldp, oldlenp, (uint32_t)MIN(value, UINT32_MAX));
-        } else if (strcmp(name, "vm.swapusage") == 0) {
+        } else if (LCModelSpoofingIsActive() && strcmp(name, "vm.swapusage") == 0) {
             if (!oldlenp) {
                 errno = EINVAL;
                 return -1;
@@ -2656,57 +2686,57 @@ static BOOL LCParseIPv4Address(NSString *addressString, struct in_addr *outAddre
 // MARK: - UIAccessibility heuristics (C functions)
 
 static BOOL hook_UIAccessibilityIsVoiceOverRunning(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsVoiceOverRunning ? orig_UIAccessibilityIsVoiceOverRunning() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsGuidedAccessEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsGuidedAccessEnabled ? orig_UIAccessibilityIsGuidedAccessEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsMonoAudioEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsMonoAudioEnabled ? orig_UIAccessibilityIsMonoAudioEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsInvertColorsEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsInvertColorsEnabled ? orig_UIAccessibilityIsInvertColorsEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsBoldTextEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsBoldTextEnabled ? orig_UIAccessibilityIsBoldTextEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityDarkerSystemColorsEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityDarkerSystemColorsEnabled ? orig_UIAccessibilityDarkerSystemColorsEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsReduceMotionEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsReduceMotionEnabled ? orig_UIAccessibilityIsReduceMotionEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsReduceTransparencyEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsReduceTransparencyEnabled ? orig_UIAccessibilityIsReduceTransparencyEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsClosedCaptioningEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsClosedCaptioningEnabled ? orig_UIAccessibilityIsClosedCaptioningEnabled() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsAssistiveTouchRunning(void) {
-    if (LCDeviceSpoofingIsActive()) return NO;
+    if (LCFingerprintSpoofingIsActive()) return NO;
     return orig_UIAccessibilityIsAssistiveTouchRunning ? orig_UIAccessibilityIsAssistiveTouchRunning() : NO;
 }
 
 static BOOL hook_UIAccessibilityIsVideoAutoplayEnabled(void) {
-    if (LCDeviceSpoofingIsActive()) return YES;
+    if (LCFingerprintSpoofingIsActive()) return YES;
     return orig_UIAccessibilityIsVideoAutoplayEnabled ? orig_UIAccessibilityIsVideoAutoplayEnabled() : YES;
 }
 
@@ -3186,7 +3216,7 @@ static NSString *hook_MTLDevice_familyName(id self, SEL _cmd) {
 }
 
 static unsigned long long hook_MTLDevice_recommendedMaxWorkingSetSize(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedGPUWorkingSetSize();
     }
     if (orig_MTLDevice_recommendedMaxWorkingSetSize) return orig_MTLDevice_recommendedMaxWorkingSetSize(self, _cmd);
@@ -3194,7 +3224,7 @@ static unsigned long long hook_MTLDevice_recommendedMaxWorkingSetSize(id self, S
 }
 
 static BOOL hook_MTLDevice_supportsRaytracing(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedGraphicsSupportsRaytracing();
     }
     if (orig_MTLDevice_supportsRaytracing) return orig_MTLDevice_supportsRaytracing(self, _cmd);
@@ -3278,7 +3308,7 @@ static NSString *hook_UIDevice_systemVersion(id self, SEL _cmd) {
 }
 
 static NSString *hook_UIDevice_systemName(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCModelSpoofingIsActive()) {
         const char *value = LCSpoofedSystemName();
         if (value) return @(value);
     }
@@ -3447,7 +3477,7 @@ static NSString *hook_SwiftNSProcessInfo_hostName(id self, SEL _cmd) {
 }
 
 static NSString *hook_NSProcessInfo_operatingSystemName(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCModelSpoofingIsActive()) {
         const char *value = LCSpoofedSystemName();
         if (value) return @(value);
     }
@@ -3456,7 +3486,7 @@ static NSString *hook_NSProcessInfo_operatingSystemName(id self, SEL _cmd) {
 }
 
 static NSString *hook_NSProcessInfo_globallyUniqueString(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         NSString *value = LCSpoofedVendorIdentifierString();
         if (value.length > 0) return value;
     }
@@ -3598,7 +3628,7 @@ static NSString *hook_CTCarrier_mobileNetworkCode(id self, SEL _cmd) {
 }
 
 static BOOL hook_CTCarrier_allowsVOIP(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         // Keep deterministic and avoid leaking carrier-specific capability bits.
         return YES;
     }
@@ -3925,7 +3955,7 @@ static NSData *hook_UIPasteboard_dataForPasteboardType(id self, SEL _cmd, NSStri
 // MARK: - Capability / Preference fingerprint hooks
 
 static NSArray *hook_EAAccessoryManager_connectedAccessories(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return @[];
     }
     if (orig_EAAccessoryManager_connectedAccessories) return orig_EAAccessoryManager_connectedAccessories(self, _cmd);
@@ -3933,7 +3963,7 @@ static NSArray *hook_EAAccessoryManager_connectedAccessories(id self, SEL _cmd) 
 }
 
 static float hook_AVAudioSession_outputVolume(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedAudioOutputVolume();
     }
     if (orig_AVAudioSession_outputVolume) return orig_AVAudioSession_outputVolume(self, _cmd);
@@ -3941,7 +3971,7 @@ static float hook_AVAudioSession_outputVolume(id self, SEL _cmd) {
 }
 
 static BOOL hook_AVAudioSession_secondaryAudioShouldBeSilencedHint(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return NO;
     }
     if (orig_AVAudioSession_secondaryAudioShouldBeSilencedHint) return orig_AVAudioSession_secondaryAudioShouldBeSilencedHint(self, _cmd);
@@ -3949,7 +3979,7 @@ static BOOL hook_AVAudioSession_secondaryAudioShouldBeSilencedHint(id self, SEL 
 }
 
 static double hook_AVAudioSession_sampleRate(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedAudioSampleRate();
     }
     if (orig_AVAudioSession_sampleRate) return orig_AVAudioSession_sampleRate(self, _cmd);
@@ -3957,7 +3987,7 @@ static double hook_AVAudioSession_sampleRate(id self, SEL _cmd) {
 }
 
 static double hook_AVAudioSession_outputLatency(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedAudioOutputLatency();
     }
     if (orig_AVAudioSession_outputLatency) return orig_AVAudioSession_outputLatency(self, _cmd);
@@ -3965,7 +3995,7 @@ static double hook_AVAudioSession_outputLatency(id self, SEL _cmd) {
 }
 
 static double hook_AVAudioSession_inputLatency(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return LCSpoofedAudioInputLatency();
     }
     if (orig_AVAudioSession_inputLatency) return orig_AVAudioSession_inputLatency(self, _cmd);
@@ -3974,7 +4004,7 @@ static double hook_AVAudioSession_inputLatency(id self, SEL _cmd) {
 
 static BOOL hook_SLComposeViewController_isAvailableForServiceType(id self, SEL _cmd, NSString *serviceType) {
     (void)serviceType;
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         // Avoid leaking configured social accounts / entitlements.
         return NO;
     }
@@ -3983,7 +4013,7 @@ static BOOL hook_SLComposeViewController_isAvailableForServiceType(id self, SEL 
 }
 
 static BOOL hook_CLLocationManager_locationServicesEnabled(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         // Hide global user preference (settings switch) from fingerprinting.
         return YES;
     }
@@ -3994,7 +4024,7 @@ static BOOL hook_CLLocationManager_locationServicesEnabled(id self, SEL _cmd) {
 }
 
 static BOOL hook_SKPaymentQueue_canMakePayments(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return YES;
     }
     if (orig_SKPaymentQueue_canMakePayments) return orig_SKPaymentQueue_canMakePayments(self, _cmd);
@@ -4002,7 +4032,7 @@ static BOOL hook_SKPaymentQueue_canMakePayments(id self, SEL _cmd) {
 }
 
 static BOOL hook_PKPaymentAuthorizationViewController_canMakePayments(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return YES;
     }
     if (orig_PKPaymentAuthorizationViewController_canMakePayments) return orig_PKPaymentAuthorizationViewController_canMakePayments(self, _cmd);
@@ -4011,7 +4041,7 @@ static BOOL hook_PKPaymentAuthorizationViewController_canMakePayments(id self, S
 
 static BOOL hook_PKPaymentAuthorizationViewController_canMakePaymentsUsingNetworks(id self, SEL _cmd, NSArray *networks) {
     (void)networks;
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return YES;
     }
     if (orig_PKPaymentAuthorizationViewController_canMakePaymentsUsingNetworks) {
@@ -4021,7 +4051,7 @@ static BOOL hook_PKPaymentAuthorizationViewController_canMakePaymentsUsingNetwor
 }
 
 static BOOL hook_PKPaymentAuthorizationController_canMakePayments(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return YES;
     }
     if (orig_PKPaymentAuthorizationController_canMakePayments) return orig_PKPaymentAuthorizationController_canMakePayments(self, _cmd);
@@ -4030,7 +4060,7 @@ static BOOL hook_PKPaymentAuthorizationController_canMakePayments(id self, SEL _
 
 static BOOL hook_PKPaymentAuthorizationController_canMakePaymentsUsingNetworks(id self, SEL _cmd, NSArray *networks) {
     (void)networks;
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return YES;
     }
     if (orig_PKPaymentAuthorizationController_canMakePaymentsUsingNetworks) {
@@ -4047,7 +4077,7 @@ static BOOL hook_LAContext_canEvaluatePolicy_error(id self, SEL _cmd, NSInteger 
 }
 
 static NSInteger hook_LAContext_biometryType(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         // LABiometryTypeFaceID for modern iPhones.
         return 2;
     }
@@ -4081,7 +4111,7 @@ static void hook_INPreferences_requestSiriAuthorization(id self, SEL _cmd, id ha
 }
 
 static NSString *hook_NSCalendar_identifier(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return NSCalendarIdentifierGregorian;
     }
     if (orig_NSCalendar_identifier) return orig_NSCalendar_identifier(self, _cmd);
@@ -4598,7 +4628,7 @@ static CGFloat hook_UITraitCollection_displayScale(id self, SEL _cmd) {
 }
 
 static NSString *hook_UITraitCollection_preferredContentSizeCategory(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         // Use a common default to reduce dynamic-type fingerprinting.
         return UIContentSizeCategoryLarge;
     }
@@ -4633,7 +4663,7 @@ static BOOL hook_UIApplication_canOpenURL(id self, SEL _cmd, NSURL *url) {
 }
 
 static NSString *hook_UIApplication_preferredContentSizeCategory(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive()) {
+    if (LCFingerprintSpoofingIsActive()) {
         return UIContentSizeCategoryLarge;
     }
     if (orig_UIApplication_preferredContentSizeCategory) {
@@ -5281,6 +5311,16 @@ BOOL LCIsDeviceSpoofingEnabled(void) {
     return g_deviceSpoofingEnabled;
 }
 
+void LCSetModelSpoofingEnabled(BOOL enabled) {
+    LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD();
+    g_modelSpoofingEnabled = enabled;
+}
+
+void LCSetFingerprintSpoofingEnabled(BOOL enabled) {
+    LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD();
+    g_fingerprintSpoofingEnabled = enabled;
+}
+
 void LCSetDeviceProfile(NSString *profileName) {
     LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD();
     g_currentProfileName = [profileName copy];
@@ -5289,6 +5329,7 @@ void LCSetDeviceProfile(NSString *profileName) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         profileMap = @{
+            @"iPhone Duo": [NSValue valueWithPointer:&kDeviceProfileiPhoneDuo],
             @"iPhone 17 Pro Max": [NSValue valueWithPointer:&kDeviceProfileiPhone17ProMax],
             @"iPhone 17 Pro": [NSValue valueWithPointer:&kDeviceProfileiPhone17Pro],
             @"iPhone 17": [NSValue valueWithPointer:&kDeviceProfileiPhone17],
@@ -5320,6 +5361,7 @@ NSString *LCGetCurrentDeviceProfile(void) {
 
 NSDictionary<NSString *, NSDictionary *> *LCGetAvailableDeviceProfiles(void) {
     return @{
+        @"iPhone Duo": @{@"model": @"iPhone19,4", @"version": @"27.2.1", @"memory": @"12 GB", @"chip": @"A20 Pro"},
         @"iPhone 17 Pro Max": @{@"model": @"iPhone18,2", @"version": @"26.0", @"memory": @"12 GB", @"chip": @"A19 Pro"},
         @"iPhone 17 Pro": @{@"model": @"iPhone18,1", @"version": @"26.0", @"memory": @"12 GB", @"chip": @"A19 Pro"},
         @"iPhone 17": @{@"model": @"iPhone18,3", @"version": @"26.0", @"memory": @"8 GB", @"chip": @"A19"},
