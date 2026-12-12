@@ -17,7 +17,6 @@
 #import "LCDebugLog.h"
 
 static BOOL gDenied;
-static BOOL gAsked;
 // Set once the user passes this launch's request on to the system.
 static BOOL gForwarded;
 // Each entry is @[forward, deny], run when the prompt is answered.
@@ -73,13 +72,6 @@ static void LCFailWithDenied(CLLocationManager *manager) {
     });
 }
 
-static void LCMarkLocationAsked(void) {
-    if (gAsked) return;
-    gAsked = YES;
-    BOOL saved = [NSData.data writeToFile:LCMarkerPath(@"LCLocationAsked") atomically:YES];
-    LCDebugLog(@"LocationGate", @"first request saved=%d path=%@", saved, LCMarkerPath(@"LCLocationAsked"));
-}
-
 static void LCResolvePrompt(BOOL forward) {
     gPromptWindow.hidden = YES;
     gPromptWindow = nil;
@@ -88,8 +80,9 @@ static void LCResolvePrompt(BOOL forward) {
         gForwarded = YES;
     } else {
         gDenied = YES;
+        BOOL asked = [NSData.data writeToFile:LCMarkerPath(@"LCLocationAsked") atomically:YES];
         BOOL saved = [NSData.data writeToFile:LCMarkerPath(@"LCLocationDenied") atomically:YES];
-        LCDebugLog(@"LocationGate", @"deny forever saved=%d path=%@", saved, LCMarkerPath(@"LCLocationDenied"));
+        LCDebugLog(@"LocationGate", @"deny forever asked=%d saved=%d path=%@", asked, saved, LCMarkerPath(@"LCLocationDenied"));
     }
     LCDebugLog(@"LocationGate", @"prompt answered forward=%d pending=%lu", forward, (unsigned long)gPending.count);
     NSArray<NSArray<dispatch_block_t> *> *pending = gPending;
@@ -97,10 +90,7 @@ static void LCResolvePrompt(BOOL forward) {
     for (NSArray<dispatch_block_t> *entry in pending) entry[forward ? 0 : 1]();
 }
 
-static void LCEnqueue(dispatch_block_t forward, dispatch_block_t deny);
-
 static void LCPresentPrompt(void) {
-    LCMarkLocationAsked();
     if (gDenied || gForwarded || gPromptWindow || gSceneObserver) return;
     UIWindowScene *scene = nil;
     for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
@@ -132,16 +122,12 @@ static void LCPresentPrompt(void) {
     [gPromptWindow.rootViewController presentViewController:alert animated:YES completion:nil];
 }
 
-static void LCQueue(dispatch_block_t forward, dispatch_block_t deny) {
-    [gPending addObject:@[forward, deny]];
-    LCPresentPrompt();
-}
-
 static void LCEnqueue(dispatch_block_t forward, dispatch_block_t deny) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gDenied) { deny(); return; }
         if (gForwarded) { forward(); return; }
-        LCQueue(forward, deny);
+        [gPending addObject:@[forward, deny]];
+        LCPresentPrompt();
     });
 }
 
@@ -165,7 +151,7 @@ static void LCGateUse(CLLocationManager *manager, dispatch_block_t start, BOOL f
     dispatch_block_t deny = ^{ if (failWhenDenied) LCFailWithDenied(manager); };
     if (gDenied) { deny(); return; }
     if (gForwarded) { start(); return; }
-    LCEnqueue(start, deny);
+    // Only an explicit authorization request shows the LiveContainer prompt.
 }
 
 static CLAuthorizationStatus hook_authorizationStatus(id self, SEL _cmd) {
@@ -210,44 +196,21 @@ static CLLocation *hook_location(id self, SEL _cmd) {
 
 // WiFi SSID/BSSID uses the host app's location authorization on iOS.
 static void hook_fetchCurrentWithCompletionHandler(id self, SEL _cmd, void (^completionHandler)(NEHotspotNetwork *)) {
-    if (gDenied) {
+    if (!gForwarded) {
         dispatch_async(dispatch_get_main_queue(), ^{ if (completionHandler) completionHandler(nil); });
         return;
     }
-    if (!orig_fetchCurrentWithCompletionHandler) {
-        if (completionHandler) completionHandler(nil);
-        return;
-    }
-    if (gForwarded) { orig_fetchCurrentWithCompletionHandler(self, _cmd, completionHandler); return; }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (gDenied) {
-            if (completionHandler) completionHandler(nil);
-            return;
-        }
-        if (gForwarded) {
-            orig_fetchCurrentWithCompletionHandler(self, _cmd, completionHandler);
-            return;
-        }
-        LCQueue(^{
-            orig_fetchCurrentWithCompletionHandler(self, _cmd, completionHandler);
-        }, ^{
-            if (completionHandler) completionHandler(nil);
-        });
-    });
+    if (orig_fetchCurrentWithCompletionHandler) orig_fetchCurrentWithCompletionHandler(self, _cmd, completionHandler);
+    else if (completionHandler) completionHandler(nil);
 }
 
 static CFDictionaryRef hook_CNCopyCurrentNetworkInfo(CFStringRef interfaceName) {
-    if (gDenied) return NULL;
-    if (gForwarded) return orig_CNCopyCurrentNetworkInfo ? orig_CNCopyCurrentNetworkInfo(interfaceName) : NULL;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gDenied && !gForwarded) LCPresentPrompt();
-    });
-    return NULL;
+    if (!gForwarded) return NULL;
+    return orig_CNCopyCurrentNetworkInfo ? orig_CNCopyCurrentNetworkInfo(interfaceName) : NULL;
 }
 
 void LCLocationGateHooksInit(void) {
     if (NSUserDefaults.isSideStore || !NSUserDefaults.lcGuestAppId) return;
-    gAsked = NO;
     gDenied = [NSFileManager.defaultManager fileExistsAtPath:LCMarkerPath(@"LCLocationDenied")];
     // CoreLocation is normally loaded with the guest executable, after these hooks are installed.
     dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation", RTLD_LAZY);
@@ -286,5 +249,5 @@ void LCLocationGateHooksInit(void) {
         orig_CNCopyCurrentNetworkInfo = networkInfo;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, networkInfo, hook_CNCopyCurrentNetworkInfo, nil);
     }
-    LCDebugLog(@"LocationGate", @"installed asked=%d denied=%d hotspot=%d captive=%d", gAsked, gDenied, fetchCurrent != NULL, networkInfo != NULL);
+    LCDebugLog(@"LocationGate", @"installed denied=%d hotspot=%d captive=%d", gDenied, fetchCurrent != NULL, networkInfo != NULL);
 }
