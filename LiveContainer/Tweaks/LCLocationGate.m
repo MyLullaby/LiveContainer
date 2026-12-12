@@ -17,8 +17,7 @@
 #import "LCDebugLog.h"
 
 static BOOL gDenied;
-// Set once the user passes this launch's request on to the system.
-static BOOL gForwarded;
+static BOOL gAsked;
 // Each entry is @[forward, deny], run when the prompt is answered.
 static NSMutableArray<NSArray<dispatch_block_t> *> *gPending;
 static UIWindow *gPromptWindow;
@@ -46,7 +45,7 @@ static NSString *LCMarkerPath(NSString *name) {
 
 static CLAuthorizationStatus LCGuestStatus(CLAuthorizationStatus status) {
     if (gDenied) return kCLAuthorizationStatusDenied;
-    return gForwarded ? status : kCLAuthorizationStatusNotDetermined;
+    return status;
 }
 
 static void LCNotifyAuthorizationChange(CLLocationManager *manager) {
@@ -76,22 +75,23 @@ static void LCResolvePrompt(BOOL forward) {
     gPromptWindow.hidden = YES;
     gPromptWindow = nil;
     [gPreviousKeyWindow makeKeyWindow];
+    gAsked = YES;
+    BOOL asked = [NSData.data writeToFile:LCMarkerPath(@"LCLocationAsked") atomically:YES];
     if (forward) {
-        gForwarded = YES;
+        [NSFileManager.defaultManager removeItemAtPath:LCMarkerPath(@"LCLocationDenied") error:nil];
     } else {
         gDenied = YES;
-        BOOL asked = [NSData.data writeToFile:LCMarkerPath(@"LCLocationAsked") atomically:YES];
         BOOL saved = [NSData.data writeToFile:LCMarkerPath(@"LCLocationDenied") atomically:YES];
-        LCDebugLog(@"LocationGate", @"deny forever asked=%d saved=%d path=%@", asked, saved, LCMarkerPath(@"LCLocationDenied"));
+        LCDebugLog(@"LocationGate", @"deny forever saved=%d path=%@", saved, LCMarkerPath(@"LCLocationDenied"));
     }
-    LCDebugLog(@"LocationGate", @"prompt answered forward=%d pending=%lu", forward, (unsigned long)gPending.count);
+    LCDebugLog(@"LocationGate", @"prompt answered forward=%d asked=%d pending=%lu", forward, asked, (unsigned long)gPending.count);
     NSArray<NSArray<dispatch_block_t> *> *pending = gPending;
     gPending = [NSMutableArray new];
     for (NSArray<dispatch_block_t> *entry in pending) entry[forward ? 0 : 1]();
 }
 
 static void LCPresentPrompt(void) {
-    if (gDenied || gForwarded || gPromptWindow || gSceneObserver) return;
+    if (gAsked || gDenied || gPromptWindow || gSceneObserver) return;
     UIWindowScene *scene = nil;
     for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
         if ([candidate isKindOfClass:UIWindowScene.class] && candidate.activationState == UISceneActivationStateForegroundActive) {
@@ -110,7 +110,7 @@ static void LCPresentPrompt(void) {
     }
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: NSUserDefaults.lcGuestAppId;
-    NSString *message = [NSString stringWithFormat:@"“%@”请求使用你的位置。\n交给系统：本次启动内由系统决定，LiveContainer 已有的授权会直接生效。\n永久拒绝：之后该应用的位置请求都不会再到达系统，可在应用设置中修改。", name];
+    NSString *message = [NSString stringWithFormat:@"“%@”请求使用你的位置。\n交给系统：之后由系统决定，LiveContainer 已有的授权会直接生效。\n永久拒绝：之后该应用的位置请求都不会再到达系统，可在应用设置中修改。", name];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"位置权限" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"交给系统" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { LCResolvePrompt(YES); }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"永久拒绝" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { LCResolvePrompt(NO); }]];
@@ -125,7 +125,7 @@ static void LCPresentPrompt(void) {
 static void LCEnqueue(dispatch_block_t forward, dispatch_block_t deny) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gDenied) { deny(); return; }
-        if (gForwarded) { forward(); return; }
+        if (gAsked) { forward(); return; }
         [gPending addObject:@[forward, deny]];
         LCPresentPrompt();
     });
@@ -134,7 +134,7 @@ static void LCEnqueue(dispatch_block_t forward, dispatch_block_t deny) {
 static void LCGateRequest(CLLocationManager *manager, void (*request)(id, SEL), SEL cmd) {
     // A denied app behaves as if the system had already denied it: requesting again changes nothing.
     if (gDenied) return;
-    if (gForwarded) { request(manager, cmd); return; }
+    if (gAsked) { request(manager, cmd); return; }
     LCEnqueue(^{
         request(manager, cmd);
         // With an existing LiveContainer authorization the system skips its prompt and callback,
@@ -150,8 +150,7 @@ static void LCGateRequest(CLLocationManager *manager, void (*request)(id, SEL), 
 static void LCGateUse(CLLocationManager *manager, dispatch_block_t start, BOOL failWhenDenied) {
     dispatch_block_t deny = ^{ if (failWhenDenied) LCFailWithDenied(manager); };
     if (gDenied) { deny(); return; }
-    if (gForwarded) { start(); return; }
-    // Only an explicit authorization request shows the LiveContainer prompt.
+    start();
 }
 
 static CLAuthorizationStatus hook_authorizationStatus(id self, SEL _cmd) {
@@ -191,12 +190,12 @@ static void hook_startMonitoringForRegion(id self, SEL _cmd, CLRegion *region) {
 }
 
 static CLLocation *hook_location(id self, SEL _cmd) {
-    return !gDenied && gForwarded ? orig_location(self, _cmd) : nil;
+    return gDenied ? nil : orig_location(self, _cmd);
 }
 
 // WiFi SSID/BSSID uses the host app's location authorization on iOS.
 static void hook_fetchCurrentWithCompletionHandler(id self, SEL _cmd, void (^completionHandler)(NEHotspotNetwork *)) {
-    if (!gForwarded) {
+    if (gDenied) {
         dispatch_async(dispatch_get_main_queue(), ^{ if (completionHandler) completionHandler(nil); });
         return;
     }
@@ -205,12 +204,13 @@ static void hook_fetchCurrentWithCompletionHandler(id self, SEL _cmd, void (^com
 }
 
 static CFDictionaryRef hook_CNCopyCurrentNetworkInfo(CFStringRef interfaceName) {
-    if (!gForwarded) return NULL;
+    if (gDenied) return NULL;
     return orig_CNCopyCurrentNetworkInfo ? orig_CNCopyCurrentNetworkInfo(interfaceName) : NULL;
 }
 
 void LCLocationGateHooksInit(void) {
     if (NSUserDefaults.isSideStore || !NSUserDefaults.lcGuestAppId) return;
+    gAsked = [NSFileManager.defaultManager fileExistsAtPath:LCMarkerPath(@"LCLocationAsked")];
     gDenied = [NSFileManager.defaultManager fileExistsAtPath:LCMarkerPath(@"LCLocationDenied")];
     // CoreLocation is normally loaded with the guest executable, after these hooks are installed.
     dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation", RTLD_LAZY);
@@ -249,5 +249,5 @@ void LCLocationGateHooksInit(void) {
         orig_CNCopyCurrentNetworkInfo = networkInfo;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, networkInfo, hook_CNCopyCurrentNetworkInfo, nil);
     }
-    LCDebugLog(@"LocationGate", @"installed denied=%d hotspot=%d captive=%d", gDenied, fetchCurrent != NULL, networkInfo != NULL);
+    LCDebugLog(@"LocationGate", @"installed asked=%d denied=%d hotspot=%d captive=%d", gAsked, gDenied, fetchCurrent != NULL, networkInfo != NULL);
 }
