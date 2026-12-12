@@ -24,6 +24,52 @@
         }
       }
     },
+    "lc.appSettings.locationPermission.deny" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permanently Deny Location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置权限永久关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置權限永久關閉"
+          }
+        }
+      }
+    },
+    "lc.appSettings.locationPermissionDesc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permanently deny location access and Wi-Fi information for this app. Turning it off makes the next location request show the LiveContainer prompt again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭此应用的位置权限及 Wi-Fi 信息访问。关闭开关后，应用下次申请位置时会重新询问是否交给系统或永久拒绝。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "永久拒絕此 App 的位置權限與 Wi-Fi 資訊存取。關閉開關後，App 下次要求位置時會重新詢問要交給系統或永久拒絕。"
+          }
+        }
+      }
+    },
     "lc.settings.requireAuthenticationToShowHiddenAppsDesc" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -756,6 +756,23 @@
     [self save];
 }
 
+- (bool)locationPermissionRequested {
+    return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"]];
+}
+
+- (bool)locationPermissionDenied {
+    return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationDenied"]];
+}
+
+- (void)setLocationPermissionDenied:(bool)locationPermissionDenied {
+    NSString *marker = [_bundlePath stringByAppendingPathComponent:@"LCLocationDenied"];
+    if (locationPermissionDenied) {
+        [NSData.data writeToFile:marker atomically:YES];
+    } else {
+        [NSFileManager.defaultManager removeItemAtPath:marker error:nil];
+    }
+}
+
 - (MultitaskSpecified)multitaskSpecified {
     return (LCOrientationLock) [((NSNumber*) _info[@"MultitaskSpecified"]) intValue];
 }

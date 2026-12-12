@@ -637,6 +637,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     LCGuestURLRouterInit();
     LCBackgroundTasksGuestHooksInit();
     LCOrientationLockHooksInit();
+    LCLocationGateHooksInit();
     if ([guestAppInfo[@"helperProcessesSupport"] boolValue]) {
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }

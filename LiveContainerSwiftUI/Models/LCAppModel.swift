@@ -108,6 +108,11 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.orientationLock = uiOrientationLock
         }
     }
+    @Published var uiLocationPermissionDenied : Bool {
+        didSet {
+            appInfo.locationPermissionDenied = uiLocationPermissionDenied
+        }
+    }
     @Published var uiSelectedLanguage : String {
         didSet {
             appInfo.selectedLanguage = uiSelectedLanguage
@@ -208,6 +213,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiTweakFolder = appInfo.tweakFolder
         self.uiDoSymlinkInbox = appInfo.doSymlinkInbox
         self.uiOrientationLock = appInfo.orientationLock
+        self.uiLocationPermissionDenied = appInfo.locationPermissionDenied
         self.uiIsMultitaskModeSpecificed = appInfo.multitaskSpecified
         self.uiUseLCBundleId = appInfo.doUseLCBundleId
         self.uiFixFilePickerNew = appInfo.fixFilePickerNew
@@ -674,6 +680,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.selectedLanguage = fromApp.appInfo.selectedLanguage
 
         toAppInfo.orientationLock = fromApp.appInfo.orientationLock
+        toAppInfo.locationPermissionDenied = fromApp.appInfo.locationPermissionDenied
         toAppInfo.dontInjectTweakLoader = fromApp.appInfo.dontInjectTweakLoader
         toAppInfo.hideLiveContainer = fromApp.appInfo.hideLiveContainer
         toAppInfo.dontLoadTweakLoader = fromApp.appInfo.dontLoadTweakLoader

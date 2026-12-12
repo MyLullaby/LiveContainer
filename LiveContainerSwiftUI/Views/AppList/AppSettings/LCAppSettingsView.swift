@@ -404,6 +404,16 @@ struct LCAppSettingsView: View {
                 }
             }
             
+            if !(model.appInfo is BuiltInSideStoreAppInfo) && appInfo.locationPermissionRequested {
+                Section {
+                    Toggle(isOn: $model.uiLocationPermissionDenied) {
+                        Text("lc.appSettings.locationPermission.deny".loc)
+                    }
+                } footer: {
+                    Text("lc.appSettings.locationPermissionDesc".loc)
+                }
+            }
+
             Section {
                 Toggle(isOn: $model.uiHideLiveContainer) {
                     Text("lc.appSettings.hideLiveContainer".loc)
@@ -488,10 +498,17 @@ struct LCAppSettingsView: View {
         }
         .onAppear {
             threadInitializationDiagnostics = appInfo.threadInitializationDiagnostics ?? [:]
+            // The guest's "Always Deny" prompt can change this while the app runs.
+            if model.uiLocationPermissionDenied != appInfo.locationPermissionDenied {
+                model.uiLocationPermissionDenied = appInfo.locationPermissionDenied
+            }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 threadInitializationDiagnostics = appInfo.threadInitializationDiagnostics ?? [:]
+                if model.uiLocationPermissionDenied != appInfo.locationPermissionDenied {
+                    model.uiLocationPermissionDenied = appInfo.locationPermissionDenied
+                }
             }
         }
         .alert("lc.common.error".loc, isPresented: $errorShow) {

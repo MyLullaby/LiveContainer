@@ -11,6 +11,7 @@ bool performHookDyldApi(const char* functionName, uint32_t adrpOffset, void** or
 void NUDGuestHooksInit(void);
 void LCBackgroundTasksGuestHooksInit(void);
 void LCOrientationLockHooksInit(void);
+void LCLocationGateHooksInit(void);
 void LCDocumentPickerHooksInit(void);
 void LCReturnToLibraryHooksInit(void);
 void SecItemGuestHooksInit(void);
