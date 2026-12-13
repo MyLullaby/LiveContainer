@@ -48,8 +48,21 @@ static void rebindGuestConstFunctionPointer(const mach_header_u *header, void *r
     void **pointers = (void **)sectionStart;
     for (NSUInteger i = 0; i < sectionSize / sizeof(*pointers); i++) {
         if (pointers[i] != replacee) continue;
-        litehook_unprotect((vm_address_t)&pointers[i], sizeof(*pointers));
-        pointers[i] = replacement;
+        kern_return_t kr = litehook_unprotect((vm_address_t)&pointers[i], sizeof(*pointers));
+#if __arm64__
+        bool needsTPRORevert = false;
+        if (kr != KERN_SUCCESS) {
+            assert(os_tpro_is_supported());
+            os_thread_self_restrict_tpro_to_rw();
+            needsTPRORevert = true;
+            kr = litehook_unprotect((vm_address_t)&pointers[i], sizeof(*pointers));
+        }
+#endif
+        if (kr != KERN_SUCCESS) continue;
+        pointers[i] = ptrauth_strip(replacement, ptrauth_key_function_pointer);
+#if __arm64__
+        if (needsTPRORevert) os_thread_self_restrict_tpro_to_ro();
+#endif
     }
 }
 
