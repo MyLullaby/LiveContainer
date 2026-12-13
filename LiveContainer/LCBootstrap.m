@@ -882,6 +882,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Go!
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     recordLaunchStage(@"enteringMain");
+    LCGuestEnvironRebind(getGuestAppHeader());
     int ret;
     if(!is32bit) {
         argv[0] = (char *)appExecPath;
