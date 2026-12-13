@@ -342,7 +342,8 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     return nil;
 }
 
-static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
+static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[], NSTimeInterval bootstrapStart) {
+    BOOL timingEnabled = [LCDebugLog isEnabled];
     NSString *appError = nil;
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
@@ -637,7 +638,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     LCGuestURLRouterInit();
     LCBackgroundTasksGuestHooksInit();
     LCOrientationLockHooksInit();
+    NSTimeInterval locationStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
     LCLocationGateHooksInit();
+    NSTimeInterval locationEnd = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
+    NSTimeInterval keychainDuration = 0;
     if ([guestAppInfo[@"helperProcessesSupport"] boolValue]) {
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }
@@ -647,7 +651,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSString *alias = newHomePath.lastPathComponent;
         // Two external bookmarks can have the same folder name and legacy access group.
         if (bookmarkURL && ![[NSUUID alloc] initWithUUIDString:alias]) alias = nil;
+        NSTimeInterval keychainStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
         if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
+        if (timingEnabled) keychainDuration = NSProcessInfo.processInfo.systemUptime - keychainStart;
         NSFMGuestHooksInit();
         LCPluginPathRedirectInit(bundlePath);
         initDead10ccFix();
@@ -783,6 +789,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         appHandle = dlopen_nolock(appExecPath, RTLD_LAZY|RTLD_GLOBAL|RTLD_FIRST);
     };
     
+    NSTimeInterval loadStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
     BOOL is27up = false;
     if(@available(iOS 27, *)) { is27up = true; }
     if(is27up && [guestAppInfo[@"segCountMismatch"] boolValue]) {
@@ -806,6 +813,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         *path = oldPath;
         return appError;
     }
+    NSTimeInterval loadEnd = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
     recordLaunchStage(@"imagesLoaded");
     
     if([guestAppInfo[@"dontInjectTweakLoader"] ?: @YES boolValue] && ![guestAppInfo[@"dontLoadTweakLoader"] ?: @YES boolValue]) {
@@ -882,6 +890,21 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Go!
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     recordLaunchStage(@"enteringMain");
+    if (timingEnabled) {
+        NSTimeInterval beforeMain = NSProcessInfo.processInfo.systemUptime;
+        LCDebugLog(@"LaunchTiming", @"app=%@ bootstrapMs=%.1f preMainMs=%.1f locationMs=%.1f keychainMs=%.1f loadImagesMs=%.1f",
+                   selectedApp, bootstrapStart * 1000, (beforeMain - bootstrapStart) * 1000,
+                   (locationEnd - locationStart) * 1000, keychainDuration * 1000, (loadEnd - loadStart) * 1000);
+        __block id observer = nil;
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                NSTimeInterval active = NSProcessInfo.processInfo.systemUptime;
+                [NSNotificationCenter.defaultCenter removeObserver:observer];
+                observer = nil;
+                LCDebugLog(@"LaunchTiming", @"app=%@ activeMs=%.1f mainToActiveMs=%.1f",
+                           selectedApp, active * 1000, (active - beforeMain) * 1000);
+            }];
+    }
     int ret;
     if(!is32bit) {
         argv[0] = (char *)appExecPath;
@@ -905,6 +928,7 @@ static void exceptionHandler(NSException *exception) {
 }
 
 int LiveContainerMain(int argc, char *argv[]) {
+    NSTimeInterval bootstrapStart = NSProcessInfo.processInfo.systemUptime;
     lcMainBundle = [NSBundle mainBundle];
     lcUserDefaults = NSUserDefaults.standardUserDefaults;
     
@@ -1047,7 +1071,7 @@ int LiveContainerMain(int argc, char *argv[]) {
             lcLaunchURL = launchUrl;
             [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
         }
-        NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv);
+        NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv, bootstrapStart);
         if (appError) {
             if(isLiveProcess) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{

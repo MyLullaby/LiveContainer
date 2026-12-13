@@ -212,6 +212,7 @@ void LCLocationGateHooksInit(void) {
     if (NSUserDefaults.isSideStore || !NSUserDefaults.lcGuestAppId) return;
     gAsked = [NSFileManager.defaultManager fileExistsAtPath:LCMarkerPath(@"LCLocationAsked")];
     gDenied = [NSFileManager.defaultManager fileExistsAtPath:LCMarkerPath(@"LCLocationDenied")];
+    if (gAsked && !gDenied) return;
     gAsked = gAsked || gDenied;
     // CoreLocation is normally loaded with the guest executable, after these hooks are installed.
     dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation", RTLD_LAZY);

@@ -214,11 +214,19 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
 
 #pragma mark - Guest Image Filter & Managed Hook Trampolines
 
+// The 12 registrations revisit the same images on this thread. Keep only path
+// decisions for this registration pass, never image addresses across unloads.
+static __thread __unsafe_unretained NSMutableDictionary<NSString *, NSNumber *> *registrationPaths;
+
 static bool LCManagedKeychainGuestImage(const mach_header_u *header) {
     Dl_info info = {};
     if (!dladdr(header, &info) || !info.dli_fname) return false;
-    NSString *path = [@(info.dli_fname) stringByResolvingSymlinksInPath];
-    return [path hasPrefix:managedKeychainBundleRoot];
+    NSString *path = @(info.dli_fname);
+    NSNumber *cached = registrationPaths[path];
+    if (cached) return cached.boolValue;
+    BOOL belongsToGuest = [path.stringByResolvingSymlinksInPath hasPrefix:managedKeychainBundleRoot];
+    if (registrationPaths) registrationPaths[path] = @(belongsToGuest);
+    return belongsToGuest;
 }
 
 static OSStatus LCManagedAdd(CFDictionaryRef input, CFTypeRef *result) {
@@ -306,6 +314,8 @@ static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
     LCInstallLAContextCredentialHook();
 
     // Only redirect imports from the guest bundle (including PlugIns & Frameworks), not LC or OS frameworks.
+    __attribute__((objc_precise_lifetime)) NSMutableDictionary *paths = [NSMutableDictionary new];
+    registrationPaths = paths;
     uint32_t before = gRebindCount;
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, LCManagedAdd, LCManagedKeychainGuestImage);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemCopyMatching, LCManagedCopy, LCManagedKeychainGuestImage);
@@ -322,6 +332,7 @@ static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateSignature, LCManagedHookSecKeyCreateSignature, LCManagedKeychainGuestImage);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateDecryptedData, LCManagedHookSecKeyCreateDecryptedData, LCManagedKeychainGuestImage);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyKeyExchangeResult, LCManagedHookSecKeyCopyKeyExchangeResult, LCManagedKeychainGuestImage);
+    registrationPaths = nil;
     if (gRebindCount - before != 12) {
         LCKeychainLogMessage(@"init", @"none", errSecNotAvailable, @"hook-registration-failed");
         return NO;

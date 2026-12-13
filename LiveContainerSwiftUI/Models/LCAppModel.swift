@@ -255,6 +255,8 @@ class LCAppModel: ObservableObject, Hashable {
             return
         }
         
+        let timingEnabled = LCDebugLog.isEnabled()
+        let launchStart = timingEnabled ? ProcessInfo.processInfo.systemUptime : 0
         if uiContainers.isEmpty {
             let newName = NSUUID().uuidString
             let newContainer = LCContainer(folderName: newName, name: newName, isShared: uiIsShared)
@@ -363,7 +365,15 @@ class LCAppModel: ObservableObject, Hashable {
                 isAppRunning = false
             }}
         }
+        let signStart = timingEnabled ? ProcessInfo.processInfo.systemUptime : 0
         try await signApp(force: false)
+        if timingEnabled {
+            let ready = ProcessInfo.processInfo.systemUptime
+            LCDebugLog.record(String(format: "app=%@ multitask=%d startMs=%.1f prepareMs=%.1f signMs=%.1f readyMs=%.1f",
+                                     appInfo.relativeBundlePath ?? "", multitask ? 1 : 0, launchStart * 1000,
+                                     (signStart - launchStart) * 1000, (ready - signStart) * 1000, ready * 1000),
+                              category: "LaunchTiming")
+        }
         
         if let bundleIdOverride {
             UserDefaults.standard.set(bundleIdOverride, forKey: "selected")
