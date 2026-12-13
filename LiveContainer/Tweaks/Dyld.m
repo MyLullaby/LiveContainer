@@ -19,6 +19,8 @@
 
 typedef uint32_t dyld_platform_t;
 
+extern void LCGuestEnvironRebind(const void *guestHeader);
+
 typedef struct {
     dyld_platform_t platform;
     uint32_t        version;
@@ -150,6 +152,7 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
         guestMainHeader = header;
         appMainImageIndex = index;
         guestImageLoaded = true;
+        LCGuestEnvironRebind(header);
     }
     uint32_t slot = 0;
     while (slot < loadedImageCount && loadedImages[slot].header != header) slot++;
