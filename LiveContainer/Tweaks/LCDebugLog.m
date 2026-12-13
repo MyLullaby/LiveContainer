@@ -15,7 +15,12 @@ static NSURL *LCDebugDirectory(void) {
 }
 
 static NSURL *LCDebugEnabledFile(void) {
-    return [LCDebugDirectory() URLByAppendingPathComponent:@"enabled"];
+    static NSURL *file;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        file = [LCDebugDirectory() URLByAppendingPathComponent:@"enabled" isDirectory:NO];
+    });
+    return file;
 }
 
 static int LCOpenDebugLog(NSString *filename) {

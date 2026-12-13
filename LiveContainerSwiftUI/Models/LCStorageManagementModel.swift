@@ -161,15 +161,12 @@ final class LCStorageManagementModel: ObservableObject {
 
         var containersSize: Int64 = 0
         for container in input.uiContainers {
-            if container.bookmarkResolved {
-                let _ = container.containerURL.startAccessingSecurityScopedResource()
+            if container.storageBookMark != nil && container.resolvedContainerURL == nil { continue }
+            let accessed = container.resolvedContainerURL?.startAccessingSecurityScopedResource() == true
+            defer {
+                if accessed { container.resolvedContainerURL?.stopAccessingSecurityScopedResource() }
             }
-            
             let size = try await calculateSize(at: container.containerURL)
-            
-            if container.bookmarkResolved {
-                container.containerURL.stopAccessingSecurityScopedResource()
-            }
             
             if container.storageBookMark == nil {
                 containersSize += size

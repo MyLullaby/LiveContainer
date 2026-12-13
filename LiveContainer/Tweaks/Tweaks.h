@@ -20,7 +20,8 @@ BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, N
 BOOL LCManagedKeychainHooksInitForExtension(NSString *appBundlePath, NSString *extensionBundlePath, NSString *containerPath, NSURL *sharedStore, NSURL *legacyExtensionStore);
 NSURL *LCManagedKeychainActiveDirectory(void);
 void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVersion);
-void NSFMGuestHooksInit(void);
+void NSFMGuestHooksInit(NSString *hostHome, NSString *guestHome);
+void LCRestoreHostCookies(NSString *library);
 void NSFMGuestExtensionHooksInit(NSString *parentContainerPath);
 void NSURLSCGuestHooksInit(void);
 void initDead10ccFix(void);

@@ -70,12 +70,13 @@ class LCContainer : ObservableObject, Hashable {
             return LCPath.dataPath.appendingPathComponent("\(folderName)")
         }
     }
-    private var infoDictUrl : URL {
+    private var infoDictUrl : URL? {
+        guard storageBookMark == nil || resolvedContainerURL != nil else { return nil }
         return containerURL.appendingPathComponent("LCContainerInfo.plist")
     }
     public var keychainGroupId : Int {
         get {
-            if infoDict == nil {
+            if infoDict == nil, let infoDictUrl {
                 infoDict = NSDictionary(contentsOf: infoDictUrl) as? [String : Any]
             }
             guard let infoDict else {
@@ -87,7 +88,7 @@ class LCContainer : ObservableObject, Hashable {
     
     public var appIdentifier : String? {
         get {
-            if infoDict == nil {
+            if infoDict == nil, let infoDictUrl {
                 infoDict = NSDictionary(contentsOf: infoDictUrl) as? [String : Any]
             }
             guard let infoDict else {
@@ -125,26 +126,19 @@ class LCContainer : ObservableObject, Hashable {
         )
         
         if let bookmarkData {
-
-                do {
-                    var isStale = false
-                    let url = try URL(resolvingBookmarkData: bookmarkData, bookmarkDataIsStale: &isStale)
-
-                    self.resolvedContainerURL = url
-
-                } catch {
-                    print(error.localizedDescription)
-                }
-
-                self.bookmarkResolved = true
+            var isStale = false
+            do {
+                resolvedContainerURL = try URL(resolvingBookmarkData: bookmarkData, bookmarkDataIsStale: &isStale)
+            } catch {
+                print(error.localizedDescription)
+            }
+            bookmarkResolved = true
         }
-        
+
+        // Listing apps must not recreate a missing data directory.
+        guard let infoDictUrl else { return }
         do {
             let fm = FileManager.default
-            if(!fm.fileExists(atPath: infoDictUrl.deletingLastPathComponent().path)) {
-                try fm.createDirectory(at: infoDictUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
-            }
-            
             if fm.fileExists(atPath: infoDictUrl.path) {
                 let plistInfo = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoDictUrl), format: nil)
                 if let plistInfo = plistInfo as? [String : Any] {
@@ -162,6 +156,7 @@ class LCContainer : ObservableObject, Hashable {
     }
     
     private func writeInfoPlist(_ dict: [String: Any]) {
+        guard let infoDictUrl else { return }
         do {
             let fm = FileManager.default
             if(!fm.fileExists(atPath: infoDictUrl.deletingLastPathComponent().path)) {
@@ -260,6 +255,10 @@ class LCContainer : ObservableObject, Hashable {
     }
     
     func reloadInfoPlist() {
+        guard let infoDictUrl else {
+            infoDict = nil
+            return
+        }
         infoDict = NSDictionary(contentsOf: infoDictUrl) as? [String : Any]
     }
 
@@ -302,7 +301,7 @@ extension LCAppInfo {
             let dictArr = containerInfo as? [[String : Any]] ?? []
             return dictArr.map{ dict in
                 let ans = LCContainer(infoDict: dict, isShared: isShared)
-                if upgrade {
+                if upgrade, FileManager.default.fileExists(atPath: ans.containerURL.path) {
                     if let hostIDFV = UIDevice.current.identifierForVendor?.uuidString {
                         ans.spoofedIdentifier = hostIDFV
                         ans.spoofIdentifierForVendor = true

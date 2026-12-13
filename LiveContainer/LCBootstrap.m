@@ -654,7 +654,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSTimeInterval keychainStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
         if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
         if (timingEnabled) keychainDuration = NSProcessInfo.processInfo.systemUptime - keychainStart;
-        NSFMGuestHooksInit();
+        NSFMGuestHooksInit(isLiveProcess ? @(getenv("LP_HOME_PATH")) : docPath.stringByDeletingLastPathComponent, newHomePath);
         LCPluginPathRedirectInit(bundlePath);
         initDead10ccFix();
     }
@@ -1094,25 +1094,9 @@ int LiveContainerMain(int argc, char *argv[]) {
         return 0;
     }
     
-    // put back cookies
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *libraryURL = [fm URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;;
-    NSURL *cookies2URL = [libraryURL URLByAppendingPathComponent:@"Cookies2"];
-    
-    BOOL isDir = NO;
-    if ([fm fileExistsAtPath:cookies2URL.path isDirectory:&isDir] && isDir) {
-        NSError *error = nil;
-        NSURL *cookiesURL  = [libraryURL URLByAppendingPathComponent:@"Cookies"];
-        // Remove old Caches folder if exists
-        if ([fm fileExistsAtPath:cookiesURL.path]) {
-            if ([fm removeItemAtURL:cookiesURL error:&error]) {
-                [fm moveItemAtURL:cookies2URL toURL:cookiesURL error:&error];
-            } else{
-                NSLog(@"Failed to remove old Cookies folder: %@", error);
-            }
-        }
-    }
-    
+    NSURL *libraryURL = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
+    if (libraryURL) LCRestoreHostCookies(libraryURL.path);
+
     void *LiveContainerSwiftUIHandle = dlopen("@executable_path/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI", RTLD_LAZY);
     NSCAssert(LiveContainerSwiftUIHandle, @"%s", dlerror());
     

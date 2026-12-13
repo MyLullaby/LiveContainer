@@ -5,6 +5,10 @@
 #include "../../litehook/src/litehook.h"
 #include "../LCMachOUtils.h"
 #include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 BOOL isolateAppGroup = NO;
 static NSString *extensionParentContainerPath;
@@ -15,7 +19,71 @@ void NSFMGuestExtensionHooksInit(NSString *parentContainerPath) {
     swizzle(NSFileManager.class, @selector(containerURLForSecurityApplicationGroupIdentifier:), @selector(hook_containerURLForSecurityApplicationGroupIdentifier:));
 }
 
-void NSFMGuestHooksInit(void) {
+static NSString *hostLibrary;
+static NSString *guestCookies;
+
+// Inspect the entry itself, including a dangling link left by a previous guest.
+static int cookieEntry(NSString *path, mode_t *type) {
+    struct stat entry;
+    if (lstat(path.fileSystemRepresentation, &entry) == 0) {
+        *type = entry.st_mode & S_IFMT;
+        return 0;
+    }
+    if (errno != ENOENT) return errno;
+    *type = 0;
+    return 0;
+}
+
+// A nil target restores LC's own directory. Never replace a real directory
+// when both Cookies and Cookies2 exist.
+static int switchCookies(NSString *library, NSString *target) {
+    NSString *cookies = [library stringByAppendingPathComponent:@"Cookies"];
+    NSString *backup = [library stringByAppendingPathComponent:@"Cookies2"];
+    mode_t current, saved;
+    int err = cookieEntry(backup, &saved);
+    if (err) return err;
+    if (!target && !saved) return 0;
+    if (saved && saved != S_IFDIR) return EINVAL;
+    err = cookieEntry(cookies, &current);
+    if (err) return err;
+    if (target) {
+        mode_t guest;
+        err = cookieEntry(target, &guest);
+        if (err) return err;
+        if (guest != S_IFDIR) return guest ? ENOTDIR : ENOENT;
+        if ([library.stringByResolvingSymlinksInPath isEqualToString:target.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath]) return EINVAL;
+    }
+
+    const char *path = cookies.fileSystemRepresentation;
+    const char *original = backup.fileSystemRepresentation;
+    if (current == S_IFLNK) {
+        if (!saved) return EEXIST;
+        NSString *old = [NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:cookies error:nil];
+        if (![old hasSuffix:@"/Library/Cookies"]) return EINVAL;
+        if ([old isEqualToString:target]) return 0;
+        if (unlink(path) != 0) return errno;
+    } else if (current) {
+        if (saved || current != S_IFDIR) return EEXIST;
+        if (renamex_np(path, original, RENAME_EXCL) != 0) return errno;
+    } else if (!saved && mkdir(original, 0700) != 0) {
+        return errno;
+    }
+    if (target) {
+        if (symlink(target.fileSystemRepresentation, path) == 0) return 0;
+        err = errno;
+    }
+    if (renamex_np(original, path, RENAME_EXCL) != 0) return errno;
+    return err;
+}
+
+void LCRestoreHostCookies(NSString *library) {
+    int err = switchCookies(library, nil);
+    if (err) NSLog(@"[LC] Cannot restore Cookies: %d", err);
+}
+
+void NSFMGuestHooksInit(NSString *hostHome, NSString *guestHome) {
+    hostLibrary = [hostHome stringByAppendingPathComponent:@"Library"];
+    guestCookies = [guestHome stringByAppendingPathComponent:@"Library/Cookies"];
     NSDictionary* infoDict = [NSUserDefaults guestContainerInfo];
     isolateAppGroup = [infoDict[@"isolateAppGroup"] boolValue];
     swizzle(NSFileManager.class, @selector(containerURLForSecurityApplicationGroupIdentifier:), @selector(hook_containerURLForSecurityApplicationGroupIdentifier:));
@@ -23,8 +91,7 @@ void NSFMGuestHooksInit(void) {
     /// To fix https://github.com/LiveContainer/LiveContainer/issues/888 i.e. WebKit being unable to save cookie issue, we have to hook -[NSFileManager createDirectoryAtPath:withIntermediateDirectories:attributes:error:] so that WebKit still creates bookmark for the symlinked lc's cookies folder, which is resolved by the kernel to the app's cookies folder
     /// see https://github.com/apple-oss-distributions/WebKit/blob/0c8cf3581e5c01d970ea411128007c9325ba2d48/Source/WebKit/Shared/Cocoa/SandboxExtensionCocoa.mm#L159 and https://github.com/apple-oss-distributions/WebKit/blob/0c8cf3581e5c01d970ea411128007c9325ba2d48/Source/WebKit/UIProcess/WebsiteData/WebsiteDataStore.cpp#L2225
     /// WebKit::WebsiteDataStore::createHandleFromResolvedPathIfPossible requires WebKit::WebsiteDataStore::resolvedCookieStorageDirectory to return a non-empty path to create a bookmark, which is possible when WebKit::resolveAndCreateReadWriteDirectoryForSandboxExtension is non-empty. However if -[NSFileManager createDirectoryAtPath:withIntermediateDirectories:attributes:error:] returns false for cookies folder since it's a symlink, resolveAndCreateReadWriteDirectoryForSandboxExtension will return empty value. So that com.apple.WebKit.Networking process does not receive the bookmark and is unable to access the cookies folder.
-    /// So the hook is simple, we just check if the path is lc's cookies folder and return YES. For performance, we check if caller's address falls in WebKit+0 to WebKit+32M
-    /// If you have a better solution, please let us know.
+    // Only report success to WebKit once the guest directory is linked.
     void* dscPtr = getDSCAddr();
     webKitHeader = getCachedSymbol(@"webKitHeader", dscPtr);
     
@@ -72,34 +139,23 @@ void NSFMGuestHooksInit(void) {
 }
 
 - (bool)hook_createDirectoryAtPath:(NSString *)path withIntermediateDirectories:(BOOL)createIntermediates attributes:(NSDictionary<NSFileAttributeKey,id> *)attributes error:(NSError *__autoreleasing  _Nullable *)error {
-    bool ans = [self hook_createDirectoryAtPath:path withIntermediateDirectories:createIntermediates attributes:attributes error:error];
-    void* callerAddr = __builtin_return_address(0);
-    if(callerAddr > webKitHeader && callerAddr < (webKitHeader + (32 << 20) )) {
-        if([path hasSuffix:@"Library/Cookies"]) {
-            // symlink Cookies folder
-            // https://github.com/apple-oss-distributions/WebKit/blob/0c8cf3581e5c01d970ea411128007c9325ba2d48/Source/WebKit/Shared/Cocoa/SandboxUtilities.mm#L56
-            // unfortunately we cannot hook sandbox_container_path_for_pid, so we symlink Cookies folder in normal mode
-            // see NSFileManager+GuestHooks.m for more info
-            NSFileManager *fm = NSFileManager.defaultManager;
-            const char *lcHomePath = getenv(NSUserDefaults.isLiveProcess ? "LP_HOME_PATH" : "LC_HOME_PATH");
-            NSString *libraryPath = [@(lcHomePath) stringByAppendingPathComponent:@"Library"];
-            NSString *cookies2Path = [libraryPath stringByAppendingPathComponent:@"Cookies2"];
-            NSString *cookiesPath = [libraryPath stringByAppendingPathComponent:@"Cookies"];
-            NSString* appCookiesPath = [@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Cookies"];
-            BOOL isDir = NO;
-            if (![fm fileExistsAtPath:cookies2Path isDirectory:&isDir]) {
-                if([fm fileExistsAtPath:cookiesPath isDirectory:&isDir]) {
-                    [fm moveItemAtPath:cookiesPath toPath:cookies2Path error:nil];
-                } else {
-                    [fm createDirectoryAtPath:cookies2Path withIntermediateDirectories:YES attributes:nil error:nil];
-                }
+    void *callerAddr = __builtin_return_address(0);
+    if (webKitHeader && callerAddr > webKitHeader && callerAddr < webKitHeader + (32 << 20) &&
+        [path hasSuffix:@"/Library/Cookies"]) {
+        NSString *parent = path.stringByDeletingLastPathComponent;
+        if (![path isEqualToString:guestCookies] && ![parent isEqualToString:hostLibrary] &&
+            ![parent.stringByResolvingSymlinksInPath isEqualToString:hostLibrary.stringByResolvingSymlinksInPath]) {
+            return [self hook_createDirectoryAtPath:path withIntermediateDirectories:createIntermediates attributes:attributes error:error];
+        }
+        @synchronized (hostLibrary) {
+            int err = switchCookies(hostLibrary, guestCookies);
+            if (err && error) {
+                *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:err userInfo:@{NSFilePathErrorKey: path}];
             }
-            remove(cookiesPath.UTF8String);
-            symlink(appCookiesPath.UTF8String, cookiesPath.UTF8String);
-            return YES;
+            return err == 0;
         }
     }
-    return ans;
+    return [self hook_createDirectoryAtPath:path withIntermediateDirectories:createIntermediates attributes:attributes error:error];
 }
 
 @end

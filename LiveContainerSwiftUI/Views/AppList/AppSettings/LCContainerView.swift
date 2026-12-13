@@ -242,10 +242,10 @@ struct LCContainerView : View {
                 }
                 
                 Section {
-                    Button(role:.destructive) {
-                        Task { await removeContainer() }
+                    Button {
+                        unbindContainer()
                     } label: {
-                        Text("lc.container.removeContainer".loc)
+                        Text("lc.container.unbind".loc)
                     }
                 }
             }
@@ -382,6 +382,7 @@ struct LCContainerView : View {
     }
     
     func removeContainer() async {
+        guard container.storageBookMark == nil, container.resolvedContainerURL == nil else { return }
         if let usingLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
             errorInfo = "lc.container.inUseBy %@".localizeWithFormat(usingLC)
             errorShow = true

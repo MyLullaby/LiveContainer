@@ -567,18 +567,8 @@ void LCGuestURLRouterInit(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if ([LCDebugLog isEnabled]) {
-            LCDebugLog(@"GuestURL", @"startup guest-url-r5 installed-targets build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
+            LCDebugLog(@"GuestURL", @"startup guest-url-r5 build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
             LCDebugLog(@"GuestURL", @"own schemes=%@", LCSchemes(NSBundle.mainBundle.infoDictionary));
-            for (NSString *root in LCSharedGuestRoots()) {
-                NSError *error;
-                NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:&error];
-                LCDebugLog(@"GuestURL", @"scan root=%@ entries=%lu error=%@/%ld", root, (unsigned long)names.count, error.domain ?: @"none", (long)error.code);
-                for (NSString *name in names) {
-                    if (![name.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
-                    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[[root stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"Info.plist"]];
-                    LCDebugLog(@"GuestURL", @"installed bundle=%@ infoReadable=%d schemes=%@", name, info != nil, LCSchemes(info));
-                }
-            }
         }
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             if (initialURLDelivered) return;
