@@ -16,6 +16,7 @@ void LCDocumentPickerHooksInit(void);
 void LCReturnToLibraryHooksInit(void);
 void SecItemGuestHooksInit(void);
 void EnvironmentGuestHooksInit(bool hideLiveContainer);
+char **LCGuestEnviron(void);
 BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, NSURL *store, NSString *legacyAlias);
 BOOL LCManagedKeychainHooksInitForExtension(NSString *appBundlePath, NSString *extensionBundlePath, NSString *containerPath, NSURL *sharedStore, NSURL *legacyExtensionStore);
 NSURL *LCManagedKeychainActiveDirectory(void);
