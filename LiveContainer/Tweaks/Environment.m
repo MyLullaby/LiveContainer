@@ -134,7 +134,7 @@ static NSDictionary *hookEnvironment(id self, SEL selector) {
 }
 
 static BOOL hookFileExistsAtPath(id self, SEL selector, NSString *path) {
-    if (isJailbreakPath(path.fileSystemRepresentation)) return NO;
+    if (path.length && isJailbreakPath(path.fileSystemRepresentation)) return NO;
     return originalFileExistsAtPath(self, selector, path);
 }
 
