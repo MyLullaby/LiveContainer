@@ -885,10 +885,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     int ret;
     if(!is32bit) {
         argv[0] = (char *)appExecPath;
-        ret = appMain(argc, argv, LCGuestEnviron());
+        ret = appMain(argc, argv, environ);
     } else {
         char *argv32[] = {(char*)appExecPath, (char*)*path, NULL};
-        ret = appMain(sizeof(argv32)/sizeof(*argv32) - 1, argv32, LCGuestEnviron());
+        ret = appMain(sizeof(argv32)/sizeof(*argv32) - 1, argv32, environ);
     }
     recordLaunchStage(@"mainReturned");
     return [NSString stringWithFormat:@"App returned from its main function with code %d.", ret];

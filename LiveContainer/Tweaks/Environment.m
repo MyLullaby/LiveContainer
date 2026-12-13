@@ -4,16 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern char **environ;
-
 static const char *const hiddenVariables[] = {
     "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER", "LC_JITLESS_TEST_LOADED", "DYLD_INSERT_LIBRARIES"
 };
 static NSString *hostBundlePath;
 static char *(*originalGetenv)(const char *) = getenv;
 static NSDictionary *(*originalEnvironment)(id, SEL);
-static char **guestEnviron;
-static bool hideLiveContainerEnabled;
 
 static BOOL isHostCaller(const void *caller) {
     Dl_info info = {};
@@ -27,30 +23,6 @@ static BOOL isHostCaller(const void *caller) {
 static BOOL isHiddenDyldVariable(const char *name, const char *val) {
     if (!name || strncmp(name, "DYLD_", 5) != 0 || !val) return NO;
     return strstr(val, "LiveContainer") != NULL || strstr(val, "TweakLoader") != NULL || strstr(val, "/Tweaks/") != NULL;
-}
-
-static BOOL isHiddenEnvironmentEntry(const char *entry) {
-    if (!entry) return NO;
-    for (NSUInteger i = 0; i < sizeof(hiddenVariables) / sizeof(*hiddenVariables); i++) {
-        size_t nameLength = strlen(hiddenVariables[i]);
-        if (!strncmp(entry, hiddenVariables[i], nameLength) && entry[nameLength] == '=') return YES;
-    }
-    const char *separator = strchr(entry, '=');
-    if (!separator || strncmp(entry, "DYLD_", 5)) return NO;
-    NSString *value = @(separator + 1);
-    return [value containsString:@"LiveContainer"] || [value containsString:@"TweakLoader"] || [value containsString:@"/Tweaks/"];
-}
-
-static char **buildGuestEnviron(void) {
-    char **original = environ;
-    NSUInteger count = 0;
-    while (original[count]) count++;
-    char **filtered = calloc(count + 1, sizeof(*filtered));
-    NSUInteger visible = 0;
-    for (NSUInteger i = 0; i < count; i++) {
-        if (!isHiddenEnvironmentEntry(original[i])) filtered[visible++] = original[i];
-    }
-    return filtered;
 }
 
 static char *hookGetenv(const char *name) {
@@ -82,12 +54,6 @@ static NSDictionary *hookEnvironment(id self, SEL selector) {
     return filtered.copy;
 }
 
-char **LCGuestEnviron(void) {
-    if (!hideLiveContainerEnabled) return environ;
-    if (!guestEnviron) guestEnviron = buildGuestEnviron();
-    return guestEnviron;
-}
-
 void EnvironmentGuestHooksInit(bool hideLiveContainer) {
     if (!hideLiveContainer) return;
     NSString *bundlePath = NSUserDefaults.lcMainBundle.bundlePath.stringByResolvingSymlinksInPath;
@@ -96,7 +62,6 @@ void EnvironmentGuestHooksInit(bool hideLiveContainer) {
     }
     hostBundlePath = [bundlePath stringByAppendingString:@"/"];
     if ([hostBundlePath hasPrefix:@"/private/"]) hostBundlePath = [hostBundlePath substringFromIndex:8];
-    hideLiveContainerEnabled = hideLiveContainer;
 
     // Preserve the real environment for LC and its bundled helpers, including TweakLoader.
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, getenv, hookGetenv, nil);
