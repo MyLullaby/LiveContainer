@@ -362,7 +362,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )) {
             Button("lc.appBanner.uninstall".loc, role: .destructive) {
                 if let app = springBoardUninstallApp {
-                    uninstallSpringBoardApp(app)
+                    if LCAppDataRemoval.privateFolders(of: app).isEmpty {
+                        uninstallSpringBoardApp(app, deleteData: false)
+                    } else {
+                        springBoardDeleteDataApp = app
+                    }
                 }
                 springBoardUninstallApp = nil
             }
@@ -378,11 +382,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )) {
             Button("lc.common.delete".loc, role: .destructive) {
                 if let app = springBoardDeleteDataApp {
-                    removeSpringBoardAppData(app)
+                    uninstallSpringBoardApp(app, deleteData: true)
                 }
                 springBoardDeleteDataApp = nil
             }
             Button("lc.common.no".loc, role: .cancel) {
+                if let app = springBoardDeleteDataApp {
+                    uninstallSpringBoardApp(app, deleteData: false)
+                }
                 springBoardDeleteDataApp = nil
             }
         } message: {
@@ -1013,30 +1020,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    private func uninstallSpringBoardApp(_ app: LCAppModel) {
+    private func uninstallSpringBoardApp(_ app: LCAppModel, deleteData: Bool) {
         do {
-            guard let bundlePath = app.appInfo.bundlePath() else {
-                throw CocoaError(.fileNoSuchFile)
-            }
-            try FileManager.default.removeItem(atPath: bundlePath)
+            try LCAppDataRemoval.uninstall(app, deleteData: deleteData, in: sharedModel)
             sharedAppSortManager.unpinFromDock(app)
             removeApp(app: app)
-            if !app.appInfo.containers.isEmpty {
-                springBoardDeleteDataApp = app
-            }
-        } catch {
-            errorInfo = error.localizedDescription
-            errorShow = true
-        }
-    }
-
-    private func removeSpringBoardAppData(_ app: LCAppModel) {
-        do {
-            let fileManager = FileManager.default
-            for container in app.appInfo.containers {
-                try LCAppDataRemoval.remove(container: container, appFolder: app.appInfo.relativeBundlePath, isSharedApp: app.appInfo.isShared, fileManager: fileManager)
-                sharedModel.appDataFolderNames.removeAll { $0 == container.folderName }
-            }
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true

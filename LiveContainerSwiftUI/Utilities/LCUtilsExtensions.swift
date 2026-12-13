@@ -76,7 +76,7 @@ extension LCUtils {
         "doUseLCBundleId", "LCTweakFolder"
     ]
 
-    private static func isSafeSinglePathComponent(_ name: String) -> Bool {
+    static func isSafeSinglePathComponent(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")
     }
 

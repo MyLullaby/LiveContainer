@@ -226,39 +226,15 @@ struct LCDataManagementView : View {
     }
     
     func cleanUpUnusedFolders() async {
-        
-        var folderNameToAppDict : [String:LCAppModel] = [:]
-        for app in sharedModel.apps {
-            for container in app.appInfo.containers {
-                folderNameToAppDict[container.folderName] = app;
-            }
-        }
-        for app in sharedModel.hiddenApps {
-            for container in app.appInfo.containers {
-                folderNameToAppDict[container.folderName] = app;
-            }
-        }
-        
-        var foldersToDelete : [String]  = []
-        for appDataFolderName in sharedModel.appDataFolderNames {
-            if folderNameToAppDict[appDataFolderName] == nil {
-                foldersToDelete.append(appDataFolderName)
-            }
-        }
-        folderRemoveCount = foldersToDelete.count
-        
-        guard let result = await appFolderRemovalAlert.open(), result else {
-            return
-        }
+        let folders = LCAppDataRemoval.unusedFolders(in: sharedModel)
+        folderRemoveCount = folders.count
+        guard await appFolderRemovalAlert.open() == true else { return }
+
         do {
-            let fm = FileManager()
-            for folder in foldersToDelete {
-                try LCAppDataRemoval.removeUnusedOwnedKeychainStores(folder: folder, fileManager: fm)
-                try fm.removeItem(at: LCPath.dataPath.appendingPathComponent(folder))
-                LCUtils.removeAppKeychain(dataUUID: folder)
-                sharedModel.appDataFolderNames.removeAll(where: { s in
-                    return s == folder
-                })
+            // Unbound folders have no reliable app owner. The separate managed-keychain
+            // cleanup checks on-disk references and asks for its own confirmation.
+            for folder in folders.intersection(LCAppDataRemoval.unusedFolders(in: sharedModel)).sorted() {
+                try LCAppDataRemoval.removeFolder(folder, in: sharedModel)
             }
         } catch {
             errorInfo = error.localizedDescription

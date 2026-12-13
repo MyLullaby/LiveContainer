@@ -340,8 +340,8 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
     }
 
     private func uninstall() async {
-        let appInfo = configuration.model.appInfo
-        let displayName = appInfo.displayName() ?? configuration.model.displayName
+        let app = configuration.model
+        let displayName = app.appInfo.displayName() ?? app.displayName
         let shouldUninstall = await presentConfirmation(
             title: "lc.appBanner.confirmUninstallTitle".loc,
             message: "lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(displayName),
@@ -353,8 +353,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         }
 
         var shouldRemoveAppFolders = false
-        let containers = appInfo.containers
-        if !containers.isEmpty {
+        if !LCAppDataRemoval.privateFolders(of: app).isEmpty {
             shouldRemoveAppFolders = await presentConfirmation(
                 title: "lc.appBanner.deleteDataTitle".loc,
                 message: "lc.appBanner.deleteDataMsg %@".localizeWithFormat(displayName),
@@ -364,20 +363,8 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         }
 
         do {
-            guard let bundlePath = appInfo.bundlePath() else {
-                throw CocoaError(.fileNoSuchFile)
-            }
-
-            let fileManager = FileManager.default
-            try fileManager.removeItem(atPath: bundlePath)
-            delegate.removeApp(app: configuration.model)
-
-            if shouldRemoveAppFolders {
-                for container in containers {
-                    try LCAppDataRemoval.remove(container: container, appFolder: appInfo.relativeBundlePath, isSharedApp: appInfo.isShared, fileManager: fileManager)
-                    DataManager.shared.model.appDataFolderNames.removeAll { $0 == container.folderName }
-                }
-            }
+            try LCAppDataRemoval.uninstall(app, deleteData: shouldRemoveAppFolders, in: DataManager.shared.model)
+            delegate.removeApp(app: app)
         } catch {
             showError(error.localizedDescription)
         }
