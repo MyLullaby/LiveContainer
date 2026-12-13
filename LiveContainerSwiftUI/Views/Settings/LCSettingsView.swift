@@ -888,6 +888,7 @@ final class LCWallpaperStore: ObservableObject {
 
 struct LCWallpaperBackgroundView: View {
     @ObservedObject var store = LCWallpaperStore.shared
+    @Environment(\.colorScheme) private var colorScheme
     
     var body: some View {
         ZStack {
@@ -949,7 +950,19 @@ struct LCWallpaperBackgroundView: View {
                 RadialGradient(colors: [Color(red: 0.98, green: 0.81, blue: 0.91).opacity(0.8), .clear], center: UnitPoint(x: 0.82, y: 0.3), startRadius: 10, endRadius: 360)
             }
         case .system:
-            Color(UIColor.systemBackground)
+            if colorScheme == .dark {
+                LinearGradient(
+                    colors: [Color(red: 0.06, green: 0.08, blue: 0.14), Color(red: 0.12, green: 0.12, blue: 0.20), Color(red: 0.04, green: 0.07, blue: 0.12)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            } else {
+                LinearGradient(
+                    colors: [Color(red: 0.94, green: 0.96, blue: 1.0), Color(red: 1.0, green: 0.97, blue: 0.98), Color(red: 0.90, green: 0.96, blue: 1.0)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
         case .custom:
             if let image = store.customImage {
                 GeometryReader { geo in
@@ -969,6 +982,11 @@ struct LCWallpaperBackgroundView: View {
 struct LCWallpaperSettingsView: View {
     @ObservedObject private var store = LCWallpaperStore.shared
     @State private var showingPhotoPicker = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var usesLightText: Bool {
+        store.preset == .system ? colorScheme == .dark : store.useLightText
+    }
     
     var body: some View {
         Form {
@@ -982,8 +1000,8 @@ struct LCWallpaperSettingsView: View {
                             .shadow(radius: 4)
                         Text("LiveContainer")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(store.useLightText ? .white : .primary)
-                            .shadow(color: store.useLightText ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
+                            .foregroundColor(usesLightText ? .white : .primary)
+                            .shadow(color: usesLightText ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
                     }
                 }
                 .frame(height: 160)
@@ -1034,7 +1052,9 @@ struct LCWallpaperSettingsView: View {
                     Slider(value: $store.dimOpacity, in: 0...0.6, step: 0.05)
                 }
                 
-                Toggle("lc.wallpaper.lightText".loc, isOn: $store.useLightText)
+                if store.preset != .system {
+                    Toggle("lc.wallpaper.lightText".loc, isOn: $store.useLightText)
+                }
             }
         }
         .navigationTitle("lc.wallpaper.title".loc)

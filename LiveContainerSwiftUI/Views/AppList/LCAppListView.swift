@@ -104,6 +104,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardNavItem: LCSpringBoardNavItem? = nil
     
     @State private var isViewAppeared = false
+
+    private var usesLightText: Bool {
+        wallpaperStore.preset == .system ? colorScheme == .dark : wallpaperStore.useLightText
+    }
     
     @StateObject var searchContext = SearchContext()
     
@@ -462,7 +466,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         HStack(spacing: 7) {
                             ForEach(0..<totalPages, id: \.self) { idx in
                                 Circle()
-                                    .fill((wallpaperStore.useLightText ? Color.white : Color.primary).opacity(springBoardPage == idx ? 0.95 : 0.32))
+                                    .fill((usesLightText ? Color.white : Color.primary).opacity(springBoardPage == idx ? 0.95 : 0.32))
                                     .frame(width: 6.5, height: 6.5)
                                     .onTapGesture {
                                         withAnimation(.easeInOut(duration: 0.22)) {
@@ -783,7 +787,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             iconStyle: iconStyle,
             colorScheme: colorScheme,
             showLabel: showLabel,
-            useLightText: wallpaperStore.useLightText,
+            useLightText: usesLightText,
             isLaunching: launchingAppId == uid,
             makeMenu: { makeNativeAppMenu(for: app) },
             onTap: {
@@ -1016,7 +1020,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         isDragging: Bool
     ) -> some View {
         let draggingIsInDock = draggingAppId != nil && dockApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == draggingAppId }
-        let borderColor = (wallpaperStore.useLightText ? Color.white : Color.primary)
+        let borderColor = (usesLightText ? Color.white : Color.primary)
         let iconCornerRadius = springBoardIconCornerRadius(for: iconSize)
         HStack(spacing: isRegular ? 28 : 16) {
             ForEach(dockApps, id: \.self) { app in
