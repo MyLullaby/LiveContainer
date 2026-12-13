@@ -1,18 +1,10 @@
 #import "../utils.h"
 #import "../../litehook/src/litehook.h"
-#include "Dyld.h"
-#include <crt_externs.h>
 #include <dlfcn.h>
-#include <mach-o/getsect.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 extern char **environ;
-extern bool LCStealthIsHiddenPath(const char *path);
-extern kern_return_t litehook_unprotect(vm_address_t addr, vm_size_t size);
 
 static const char *const hiddenVariables[] = {
     "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER", "LC_JITLESS_TEST_LOADED", "DYLD_INSERT_LIBRARIES"
@@ -22,49 +14,6 @@ static char *(*originalGetenv)(const char *) = getenv;
 static NSDictionary *(*originalEnvironment)(id, SEL);
 static char **guestEnviron;
 static bool hideLiveContainerEnabled;
-static BOOL (*originalFileExistsAtPath)(id, SEL, NSString *);
-static int (*originalStat)(const char *, struct stat *);
-static int (*originalLstat)(const char *, struct stat *);
-static int (*originalAccess)(const char *, int);
-static FILE *(*originalFopen)(const char *, const char *);
-
-static const char *const jailbreakPaths[] = {
-    "/Applications/Cydia.app", "/Library/MobileSubstrate/MobileSubstrate.dylib", "/User/Applications/",
-    "/bin/bash", "/usr/sbin/sshd", "/etc/apt", "/private/var/lib/apt/", "/private/jailbreak.txt",
-    "/panguaxe", "/panguaxe.installed", "/xuanyuansword", "/xuanyuansword.installed"
-};
-
-static BOOL isJailbreakPath(const char *path) {
-    if (!path || LCStealthIsHiddenPath(path)) return YES;
-    for (NSUInteger i = 0; i < sizeof(jailbreakPaths) / sizeof(*jailbreakPaths); i++) {
-        if (!strcmp(path, jailbreakPaths[i])) return YES;
-    }
-    return NO;
-}
-
-static void rebindGuestConstFunctionPointer(const mach_header_u *header, void *replacee, void *replacement) {
-    unsigned long sectionSize = 0;
-    uint8_t *sectionStart = getsectiondata((const struct mach_header_64 *)header, "__DATA_CONST", "__const", &sectionSize);
-    void **pointers = (void **)sectionStart;
-    for (NSUInteger i = 0; i < sectionSize / sizeof(*pointers); i++) {
-        if (pointers[i] != replacee) continue;
-        kern_return_t kr = litehook_unprotect((vm_address_t)&pointers[i], sizeof(*pointers));
-#if __arm64__
-        bool needsTPRORevert = false;
-        if (kr != KERN_SUCCESS) {
-            assert(os_tpro_is_supported());
-            os_thread_self_restrict_tpro_to_rw();
-            needsTPRORevert = true;
-            kr = litehook_unprotect((vm_address_t)&pointers[i], sizeof(*pointers));
-        }
-#endif
-        if (kr != KERN_SUCCESS) continue;
-        pointers[i] = ptrauth_strip(replacement, ptrauth_key_function_pointer);
-#if __arm64__
-        if (needsTPRORevert) os_thread_self_restrict_tpro_to_ro();
-#endif
-    }
-}
 
 static BOOL isHostCaller(const void *caller) {
     Dl_info info = {};
@@ -133,43 +82,6 @@ static NSDictionary *hookEnvironment(id self, SEL selector) {
     return filtered.copy;
 }
 
-static BOOL hookFileExistsAtPath(id self, SEL selector, NSString *path) {
-    if (path.length && isJailbreakPath(path.fileSystemRepresentation)) return NO;
-    return originalFileExistsAtPath(self, selector, path);
-}
-
-static int hookStat(const char *path, struct stat *buffer) {
-    if (isJailbreakPath(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-    return originalStat(path, buffer);
-}
-
-static int hookLstat(const char *path, struct stat *buffer) {
-    if (isJailbreakPath(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-    return originalLstat(path, buffer);
-}
-
-static int hookAccess(const char *path, int mode) {
-    if (isJailbreakPath(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-    return originalAccess(path, mode);
-}
-
-static FILE *hookFopen(const char *path, const char *mode) {
-    if (isJailbreakPath(path)) {
-        errno = ENOENT;
-        return NULL;
-    }
-    return originalFopen(path, mode);
-}
-
 char **LCGuestEnviron(void) {
     if (!hideLiveContainerEnabled) return environ;
     if (!guestEnviron) guestEnviron = buildGuestEnviron();
@@ -186,14 +98,9 @@ void EnvironmentGuestHooksInit(bool hideLiveContainer) {
     if ([hostBundlePath hasPrefix:@"/private/"]) hostBundlePath = [hostBundlePath substringFromIndex:8];
     hideLiveContainerEnabled = hideLiveContainer;
 
-    guestEnviron = buildGuestEnviron();
     // Preserve the real environment for LC and its bundled helpers, including TweakLoader.
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, getenv, hookGetenv, nil);
-
-    Method fileExistsMethod = class_getInstanceMethod(NSFileManager.class, @selector(fileExistsAtPath:));
-    originalFileExistsAtPath = (void *)method_getImplementation(fileExistsMethod);
-    method_setImplementation(fileExistsMethod, (IMP)hookFileExistsAtPath);
-
+    // shortcut: API queries only; migrate host state before hiding direct environ access.
     Method method = class_getInstanceMethod(NSProcessInfo.class, @selector(environment));
     originalEnvironment = (void *)method_getImplementation(method);
     method_setImplementation(method, (IMP)hookEnvironment);
@@ -204,28 +111,4 @@ void EnvironmentGuestHooksInit(bool hideLiveContainer) {
             method_setImplementation(class_getInstanceMethod(swiftProcessInfo, @selector(environment)), (IMP)hookEnvironment);
         }
     }
-}
-
-void LCGuestEnvironRebind(const void *guestHeader) {
-    if (!hideLiveContainerEnabled || !guestHeader) return;
-    const mach_header_u *header = (const mach_header_u *)guestHeader;
-    // Guest code loading the imported _environ symbol reads the address of libSystem's
-    // environ variable from its GOT. Point that slot at a resident LC variable instead.
-    litehook_rebind_symbol(header, (void *)_NSGetEnviron(), &guestEnviron, nil);
-    litehook_rebind_symbol(header, stat, hookStat, nil);
-    litehook_rebind_symbol(header, lstat, hookLstat, nil);
-    litehook_rebind_symbol(header, access, hookAccess, nil);
-    litehook_rebind_symbol(header, fopen, hookFopen, nil);
-
-    // Imported C functions also live in __DATA_CONST,__const function-pointer tables.
-    rebindGuestConstFunctionPointer(header, getenv, hookGetenv);
-    rebindGuestConstFunctionPointer(header, _dyld_image_count, hook_dyld_image_count);
-    rebindGuestConstFunctionPointer(header, _dyld_get_image_header, hook_dyld_get_image_header);
-    rebindGuestConstFunctionPointer(header, _dyld_get_image_vmaddr_slide, hook_dyld_get_image_vmaddr_slide);
-    rebindGuestConstFunctionPointer(header, _dyld_get_image_name, hook_dyld_get_image_name);
-    rebindGuestConstFunctionPointer(header, dlsym, hook_dlsym);
-    rebindGuestConstFunctionPointer(header, stat, hookStat);
-    rebindGuestConstFunctionPointer(header, lstat, hookLstat);
-    rebindGuestConstFunctionPointer(header, access, hookAccess);
-    rebindGuestConstFunctionPointer(header, fopen, hookFopen);
 }
