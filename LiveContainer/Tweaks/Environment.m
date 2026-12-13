@@ -1,5 +1,6 @@
 #import "../utils.h"
 #import "../../litehook/src/litehook.h"
+#include "Dyld.h"
 #include <crt_externs.h>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
@@ -204,6 +205,12 @@ void LCGuestEnvironRebind(const void *guestHeader) {
     litehook_rebind_symbol(header, fopen, hookFopen, nil);
 
     // Imported C functions also live in __DATA_CONST,__const function-pointer tables.
+    rebindGuestConstFunctionPointer(header, getenv, hookGetenv);
+    rebindGuestConstFunctionPointer(header, _dyld_image_count, hook_dyld_image_count);
+    rebindGuestConstFunctionPointer(header, _dyld_get_image_header, hook_dyld_get_image_header);
+    rebindGuestConstFunctionPointer(header, _dyld_get_image_vmaddr_slide, hook_dyld_get_image_vmaddr_slide);
+    rebindGuestConstFunctionPointer(header, _dyld_get_image_name, hook_dyld_get_image_name);
+    rebindGuestConstFunctionPointer(header, dlsym, hook_dlsym);
     rebindGuestConstFunctionPointer(header, stat, hookStat);
     rebindGuestConstFunctionPointer(header, lstat, hookLstat);
     rebindGuestConstFunctionPointer(header, access, hookAccess);
