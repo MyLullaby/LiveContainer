@@ -317,7 +317,6 @@ extension LCUtils {
                 // Keep LC-patched binaries and plugin manifests; strip only transient/cache files from the .app.
                 for name in ["LCAppInfo.plist", "LCContainerInfo.plist", "LCThreadInitialization.plist", "LCPluginLaunch.plist",
                              "LCAppIconDark.png", "LCAppIconLight.png", "LCAppIconSBDark.png", "LCAppIconSBLight.png",
-                             "LCLocationAsked", "LCLocationDenied",
                              ".LCPluginPreparation", executable + "_LiveContainerPatchBackUp"] {
                     let file = app.appendingPathComponent(name)
                     if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
