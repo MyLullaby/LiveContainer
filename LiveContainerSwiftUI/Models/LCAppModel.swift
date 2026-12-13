@@ -680,6 +680,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.selectedLanguage = fromApp.appInfo.selectedLanguage
 
         toAppInfo.orientationLock = fromApp.appInfo.orientationLock
+        toAppInfo.locationPermissionRequested = fromApp.appInfo.locationPermissionRequested
         toAppInfo.locationPermissionDenied = fromApp.appInfo.locationPermissionDenied
         toAppInfo.dontInjectTweakLoader = fromApp.appInfo.dontInjectTweakLoader
         toAppInfo.hideLiveContainer = fromApp.appInfo.hideLiveContainer

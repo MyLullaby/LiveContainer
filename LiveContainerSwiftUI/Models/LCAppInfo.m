@@ -757,7 +757,16 @@
 }
 
 - (bool)locationPermissionRequested {
-    return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"]];
+    return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"]] || self.locationPermissionDenied;
+}
+
+- (void)setLocationPermissionRequested:(bool)locationPermissionRequested {
+    NSString *marker = [_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"];
+    if (locationPermissionRequested) {
+        [NSData.data writeToFile:marker atomically:YES];
+    } else {
+        [NSFileManager.defaultManager removeItemAtPath:marker error:nil];
+    }
 }
 
 - (bool)locationPermissionDenied {
