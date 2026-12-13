@@ -281,6 +281,7 @@ static NSData *LCColumnBlob(sqlite3_stmt *stmt, int idx) {
 - (nullable NSArray<LCKeychainStoredRow *> *)fetchRowsForClass:(nullable NSString *)itemClass
                                                     recordRefs:(nullable NSSet<NSData *> *)recordRefs
                                                   accessGroups:(nullable NSSet<NSString *> *)accessGroups
+                                               exactAttributes:(nullable NSDictionary *)exactAttributes
                                                    errorStatus:(OSStatus *)status
                                                         reason:(NSString **)reason {
     if (!_db) {
@@ -293,8 +294,29 @@ static NSData *LCColumnBlob(sqlite3_stmt *stmt, int idx) {
                             @"accessible, protection_bucket, token_id, creation_date, modification_date, "
                             @"attributes_plist, acl_data, acl_policy_plist, encrypted_value FROM items" mutableCopy];
     NSMutableArray<NSString *> *clauses = [NSMutableArray array];
+    NSMutableArray *bindings = [NSMutableArray array];
     if (itemClass.length) {
         [clauses addObject:@"item_class = ?"];
+        [bindings addObject:itemClass];
+    }
+    if (recordRefs.count == 1) {
+        [clauses addObject:@"ref = ?"];
+        [bindings addObject:recordRefs.anyObject];
+    }
+    // Empty password fields can match omitted attributes. Leave those and
+    // non-text accounts to the full matcher, which also handles defaults.
+    BOOL generic = [itemClass isEqual:KC(kSecClassGenericPassword)];
+    if (exactAttributes && (generic || [itemClass isEqual:KC(kSecClassInternetPassword)])) {
+        NSString *scope = exactAttributes[generic ? KC(kSecAttrService) : KC(kSecAttrServer)];
+        if (scope.length) {
+            [clauses addObject:generic ? @"service = ?" : @"server = ?"];
+            [bindings addObject:scope];
+            id account = exactAttributes[KC(kSecAttrAccount)];
+            if ([account isKindOfClass:NSString.class] && [account length]) {
+                [clauses addObject:@"account_str = ?"];
+                [bindings addObject:account];
+            }
+        }
     }
     if (clauses.count) {
         [sql appendFormat:@" WHERE %@", [clauses componentsJoinedByString:@" AND "]];
@@ -307,8 +329,10 @@ static NSData *LCColumnBlob(sqlite3_stmt *stmt, int idx) {
         if (reason) *reason = @"sqlite-prepare-select";
         return nil;
     }
-    if (itemClass.length) {
-        LCBindNullableText(stmt, 1, itemClass);
+    int index = 1;
+    for (id value in bindings) {
+        if ([value isKindOfClass:NSData.class]) LCBindNullableBlob(stmt, index++, value);
+        else LCBindNullableText(stmt, index++, value);
     }
 
     NSMutableArray<LCKeychainStoredRow *> *rows = [NSMutableArray array];
@@ -685,8 +709,18 @@ static NSData *LCReadLegacyPlistFile(NSURL *url, OSStatus *status, NSString **re
     NSURL *v2Dir = [sourceDirectory URLByAppendingPathComponent:@"items-v2" isDirectory:YES];
     NSURL *v1File = [sourceDirectory URLByAppendingPathComponent:@"items-v1.plist"];
     struct stat st;
-    BOOL hasV2 = (lstat(v2Dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode));
-    BOOL hasV1 = (lstat(v1File.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode));
+    BOOL hasV2 = lstat(v2Dir.fileSystemRepresentation, &st) == 0;
+    if (!hasV2 && errno != ENOENT) {
+        if (reason) *reason = @"legacy-v2-stat";
+        return (errno == EACCES || errno == EPERM) ? errSecInteractionNotAllowed : errSecNotAvailable;
+    }
+    if (hasV2 && !S_ISDIR(st.st_mode)) return errSecDecode;
+    BOOL hasV1 = !hasV2 && lstat(v1File.fileSystemRepresentation, &st) == 0;
+    if (!hasV2 && !hasV1 && errno != ENOENT) {
+        if (reason) *reason = @"legacy-v1-stat";
+        return (errno == EACCES || errno == EPERM) ? errSecInteractionNotAllowed : errSecNotAvailable;
+    }
+    if (hasV1 && !S_ISREG(st.st_mode)) return errSecDecode;
     if (!hasV2 && !hasV1) {
         return [self inTransaction:^OSStatus(NSString **txReason) {
             return [self setMetaValue:@YES forKey:metaMarker reason:txReason];
@@ -774,8 +808,10 @@ static NSData *LCReadLegacyPlistFile(NSURL *url, OSStatus *status, NSString **re
         }
     }
 
+    __block BOOL canRetire = NO;
     OSStatus txStatus = [self inTransaction:^OSStatus(NSString **txReason) {
         if ([[self metaValueForKey:metaMarker] isEqual:@YES]) return errSecSuccess;
+        BOOL conflict = NO;
 
         for (NSDictionary *rawItem in legacyItems) {
             NSMutableDictionary *item = rawItem.mutableCopy;
@@ -810,7 +846,18 @@ static NSData *LCReadLegacyPlistFile(NSURL *url, OSStatus *status, NSString **re
 
             OSStatus ins = [self insertRow:row plaintext:valueData applicationPassword:nil reason:txReason];
             if (ins == errSecDuplicateItem) {
-                // Already present in SQLite (e.g. re-run after partial crash before marker commit).
+                // A duplicate identity alone does not prove the old value was imported.
+                OSStatus check = errSecSuccess;
+                LCKeychainStoredRow *existing = [self fetchRowsForClass:itemClass
+                                                           recordRefs:[NSSet setWithObject:ref]
+                                                         accessGroups:nil exactAttributes:nil
+                                                          errorStatus:&check reason:nil].firstObject;
+                if (!existing || existing.acl || ![existing.attributes isEqual:row.attributes] ||
+                    ![existing.identityHash isEqual:row.identityHash] ||
+                    ![[existing decryptValueWithKeybag:self.keybag applicationPassword:nil
+                                           errorStatus:&check reason:nil] isEqual:valueData]) {
+                    conflict = YES;
+                }
                 continue;
             }
             if (ins != errSecSuccess) return ins;
@@ -829,12 +876,15 @@ static NSData *LCReadLegacyPlistFile(NSURL *url, OSStatus *status, NSString **re
             OSStatus st = [self setMetaValue:merged.copy forKey:@"migration" reason:txReason];
             if (st != errSecSuccess) return st;
         }
+        // Commit non-conflicting rows once. A second process seeing the marker
+        // must not retire the source retained by the transaction owner.
+        canRetire = !conflict;
         return [self setMetaValue:@YES forKey:metaMarker reason:txReason];
     } reason:reason];
 
     if (txStatus != errSecSuccess) return txStatus;
 
-    if (retireSource) {
+    if (retireSource && canRetire) {
         NSFileManager *fm = NSFileManager.defaultManager;
         if (hasV1) unlink(v1File.fileSystemRepresentation);
         if (hasV2) {

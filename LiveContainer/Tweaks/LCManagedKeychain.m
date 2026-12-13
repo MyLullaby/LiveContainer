@@ -251,6 +251,16 @@ static NSString *LCStripTeamPrefix(NSString *group) {
     return [group substringFromIndex:11];
 }
 
+static BOOL LCKeychainIsPeerGroup(LCKeychainContext *context, NSString *group) {
+    if (!context || context.enforceAccessGroups) return NO;
+    if (!group.length) return !context.ownsLegacyEmptyGroup;
+    NSSet *peers = context.excludedPeerPrivateGroups;
+    if (!peers.count) return NO;
+    if ([peers containsObject:group]) return YES;
+    NSString *suffix = LCStripTeamPrefix(group);
+    return suffix && [peers containsObject:suffix];
+}
+
 static OSStatus LCKeychainResolveAccessGroup(NSString *requestedGroup,
                                              LCKeychainContext *context,
                                              BOOL isAdd,
@@ -259,6 +269,11 @@ static OSStatus LCKeychainResolveAccessGroup(NSString *requestedGroup,
     if (!context) {
         *resolvedGroup = requestedGroup;
         return errSecSuccess;
+    }
+    NSString *effectiveGroup = requestedGroup.length ? requestedGroup : (isAdd ? context.defaultAccessGroup : nil);
+    if (effectiveGroup && LCKeychainIsPeerGroup(context, effectiveGroup)) {
+        if (reason) *reason = @"access-group-not-entitled";
+        return errSecMissingEntitlement;
     }
     if (!requestedGroup.length) {
         if (isAdd) {
@@ -1340,7 +1355,7 @@ static OSStatus LCKeychainPerform(NSURL *directory,
     }
 
     if (context.legacyExtensionDirectory) {
-        NSString *extMarker = [@"ext-migrated:" stringByAppendingString:(context.defaultAccessGroup ?: context.legacyExtensionDirectory.lastPathComponent ?: @"ext")];
+        NSString *extMarker = [@"ext-directory-migrated:" stringByAppendingString:context.legacyExtensionDirectory.lastPathComponent];
         migStatus = [store migrateLegacyPlistStoreAtDirectory:context.legacyExtensionDirectory
                                            defaultAccessGroup:context.defaultAccessGroup
                                                    metaMarker:extMarker
@@ -1408,7 +1423,7 @@ static OSStatus LCKeychainPerform(NSURL *directory,
                 LCKeychainStoredRow *keyRow = LCKeychainRowFromAttributes(identityKeyAttrs, inputACL, nil, now, now);
 
                 OSStatus fetchSt = errSecSuccess;
-                NSArray<LCKeychainStoredRow *> *existingAll = [store fetchRowsForClass:nil recordRefs:nil accessGroups:nil errorStatus:&fetchSt reason:txReason];
+                NSArray<LCKeychainStoredRow *> *existingAll = [store fetchRowsForClass:nil recordRefs:nil accessGroups:nil exactAttributes:nil errorStatus:&fetchSt reason:txReason];
                 if (!existingAll) return fetchSt;
 
                 LCKeychainStoredRow *existingCert = nil, *existingKey = nil;
@@ -1481,6 +1496,7 @@ static OSStatus LCKeychainPerform(NSURL *directory,
         NSArray<LCKeychainStoredRow *> *allRows = [store fetchRowsForClass:fetchClass
                                                                 recordRefs:(identityItem ? nil : recordRefs)
                                                               accessGroups:queryAllowedGroups
+                                                           exactAttributes:caseInsensitive ? nil : attributes
                                                                errorStatus:&fetchSt
                                                                     reason:txReason];
         if (!allRows) return fetchSt;
@@ -1554,11 +1570,7 @@ static OSStatus LCKeychainPerform(NSURL *directory,
         NSUInteger effectiveLimit = requireUniqueKey ? 2 : matchLimit;
 
         for (LCKeychainStoredRow *row in allRows) {
-            // In permissive mode without explicit kSecAttrAccessGroup, hide sibling private default groups.
-            if (!attributes[KC(kSecAttrAccessGroup)] && context.excludedPeerPrivateGroups.count &&
-                [context.excludedPeerPrivateGroups containsObject:row.accessGroup]) {
-                continue;
-            }
+            if (LCKeychainIsPeerGroup(context, row.accessGroup)) continue;
             if (recordRefs && ![recordRefs containsObject:row.recordRef]) continue;
 
             // If inputACL was provided as a non-password selector, match its protection/ACL.

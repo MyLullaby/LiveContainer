@@ -195,8 +195,8 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
         NSMutableSet<NSString *> *peerPrivate = [NSMutableSet set];
         if (isExtension && appBundle.bundleIdentifier.length && ![appBundle.bundleIdentifier isEqualToString:bundleID]) {
             [peerPrivate addObject:appBundle.bundleIdentifier];
-            if (teamID.length) [peerPrivate addObject:[NSString stringWithFormat:@"%@.%@", teamID, appBundle.bundleIdentifier]];
-        } else if (!isExtension && appBundlePath.length) {
+        }
+        if (appBundlePath.length) {
             NSURL *pluginsURL = [NSURL fileURLWithPath:[appBundlePath stringByAppendingPathComponent:@"PlugIns"] isDirectory:YES];
             NSArray<NSURL *> *plugins = [NSFileManager.defaultManager contentsOfDirectoryAtURL:pluginsURL includingPropertiesForKeys:nil options:0 error:nil];
             for (NSURL *url in plugins) {

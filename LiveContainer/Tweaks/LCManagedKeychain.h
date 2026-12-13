@@ -21,7 +21,7 @@ typedef NS_ENUM(NSUInteger, LCKeychainOperation) {
 @property(nonatomic, copy, nullable) NSString *teamIdentifier;
 /// Optional legacy extension keychain directory to auto-migrate into the shared parent SQLite store.
 @property(nonatomic, copy, nullable) NSURL *legacyExtensionDirectory;
-/// Peer private bundle IDs to exclude when querying without kSecAttrAccessGroup in permissive mode.
+/// Private bundle IDs excluded from implicit and explicit access in permissive mode.
 @property(nonatomic, copy, nullable) NSSet<NSString *> *excludedPeerPrivateGroups;
 @end
 

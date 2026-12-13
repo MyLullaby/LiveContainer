@@ -53,6 +53,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSArray<LCKeychainStoredRow *> *)fetchRowsForClass:(nullable NSString *)itemClass
                                                     recordRefs:(nullable NSSet<NSData *> *)recordRefs
                                                   accessGroups:(nullable NSSet<NSString *> *)accessGroups
+                                               exactAttributes:(nullable NSDictionary *)exactAttributes
                                                    errorStatus:(OSStatus *_Nullable)status
                                                         reason:(NSString *_Nullable *_Nullable)reason;
 
