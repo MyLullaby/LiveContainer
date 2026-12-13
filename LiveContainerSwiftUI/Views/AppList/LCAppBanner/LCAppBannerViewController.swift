@@ -374,10 +374,8 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
 
             if shouldRemoveAppFolders {
                 for container in containers {
-                    let dataUUID = container.folderName
-                    try fileManager.removeItem(at: LCPath.dataPath.appendingPathComponent(dataUUID))
-                    LCUtils.removeAppKeychain(dataUUID: dataUUID)
-                    DataManager.shared.model.appDataFolderNames.removeAll { $0 == dataUUID }
+                    try LCAppDataRemoval.remove(container: container, appFolder: appInfo.relativeBundlePath, isSharedApp: appInfo.isShared, fileManager: fileManager)
+                    DataManager.shared.model.appDataFolderNames.removeAll { $0 == container.folderName }
                 }
             }
         } catch {

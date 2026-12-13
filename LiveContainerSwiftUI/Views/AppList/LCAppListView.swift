@@ -100,6 +100,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardRemarkApp: LCAppModel? = nil
     @State private var springBoardRemarkText: String = ""
     @State private var springBoardUninstallApp: LCAppModel? = nil
+    @State private var springBoardDeleteDataApp: LCAppModel? = nil
     @State private var springBoardWallpaperSheet = false
     @State private var springBoardNavItem: LCSpringBoardNavItem? = nil
     
@@ -370,6 +371,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         } message: {
             Text("lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(springBoardUninstallApp?.preferredDisplayName ?? ""))
+        }
+        .alert("lc.appBanner.deleteDataTitle".loc, isPresented: Binding(
+            get: { springBoardDeleteDataApp != nil },
+            set: { if !$0 { springBoardDeleteDataApp = nil } }
+        )) {
+            Button("lc.common.delete".loc, role: .destructive) {
+                if let app = springBoardDeleteDataApp {
+                    removeSpringBoardAppData(app)
+                }
+                springBoardDeleteDataApp = nil
+            }
+            Button("lc.common.no".loc, role: .cancel) {
+                springBoardDeleteDataApp = nil
+            }
+        } message: {
+            Text("lc.appBanner.deleteDataMsg %@".localizeWithFormat(springBoardDeleteDataApp?.preferredDisplayName ?? ""))
         }
 
     }
@@ -1004,6 +1021,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             try FileManager.default.removeItem(atPath: bundlePath)
             sharedAppSortManager.unpinFromDock(app)
             removeApp(app: app)
+            if !app.appInfo.containers.isEmpty {
+                springBoardDeleteDataApp = app
+            }
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+
+    private func removeSpringBoardAppData(_ app: LCAppModel) {
+        do {
+            let fileManager = FileManager.default
+            for container in app.appInfo.containers {
+                try LCAppDataRemoval.remove(container: container, appFolder: app.appInfo.relativeBundlePath, isSharedApp: app.appInfo.isShared, fileManager: fileManager)
+                sharedModel.appDataFolderNames.removeAll { $0 == container.folderName }
+            }
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true

@@ -253,6 +253,7 @@ struct LCDataManagementView : View {
         do {
             let fm = FileManager()
             for folder in foldersToDelete {
+                try LCAppDataRemoval.removeUnusedOwnedKeychainStores(folder: folder, fileManager: fm)
                 try fm.removeItem(at: LCPath.dataPath.appendingPathComponent(folder))
                 LCUtils.removeAppKeychain(dataUUID: folder)
                 sharedModel.appDataFolderNames.removeAll(where: { s in
