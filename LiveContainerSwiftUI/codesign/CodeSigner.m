@@ -158,69 +158,7 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
-static NSString *signingIdentifierForFile(NSURL *fileURL, NSURL * _Nullable appRootURL) {
-    NSString *fallbackHostID = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if (!appRootURL) {
-        return fallbackHostID;
-    }
-
-    NSURL *resolvedFile = fileURL.URLByResolvingSymlinksInPath;
-    NSURL *resolvedRoot = appRootURL.URLByResolvingSymlinksInPath;
-    NSString *ext = resolvedFile.pathExtension.lowercaseString;
-    if ([ext isEqualToString:@"dylib"] || [ext isEqualToString:@"so"]) {
-        NSString *stem = resolvedFile.lastPathComponent.stringByDeletingPathExtension;
-        if (stem.length > 0) {
-            return stem;
-        }
-    }
-
-    NSString *rootPath = resolvedRoot.path;
-    NSString *rootSlash = [rootPath hasSuffix:@"/"] ? rootPath : [rootPath stringByAppendingString:@"/"];
-    NSURL *dir = resolvedFile.URLByDeletingLastPathComponent;
-
-    while (dir != nil) {
-        NSString *dirPath = dir.path;
-        BOOL isAppRoot = [dirPath isEqualToString:rootPath];
-        if (!isAppRoot && ![dirPath hasPrefix:rootSlash]) {
-            break;
-        }
-
-        NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[dir URLByAppendingPathComponent:@"Info.plist"]];
-        if (isAppRoot) {
-            NSDictionary *lcAppInfo = [NSDictionary dictionaryWithContentsOfURL:[dir URLByAppendingPathComponent:@"LCAppInfo.plist"]];
-            if ([info[@"CFBundleExecutable"] isKindOfClass:NSString.class] &&
-                [resolvedFile.lastPathComponent isEqualToString:info[@"CFBundleExecutable"]]) {
-                NSString *origSigningID = lcAppInfo[@"LCOriginalSigningIdentifier"];
-                if ([origSigningID isKindOfClass:NSString.class] &&
-                    origSigningID.length > 0 &&
-                    ![origSigningID.lowercaseString containsString:@"com.kdt.livecontainer"]) {
-                    return origSigningID;
-                }
-            }
-            if ([lcAppInfo[@"doUseLCBundleId"] boolValue]) {
-                NSString *origBundleID = lcAppInfo[@"LCOrignalBundleIdentifier"];
-                if ([origBundleID isKindOfClass:NSString.class] && origBundleID.length > 0) {
-                    return origBundleID;
-                }
-            }
-        }
-
-        NSString *bundleID = info[@"CFBundleIdentifier"];
-        if ([bundleID isKindOfClass:NSString.class] && bundleID.length > 0) {
-            return bundleID;
-        }
-
-        if (isAppRoot || [dirPath isEqualToString:@"/"]) {
-            break;
-        }
-        dir = dir.URLByDeletingLastPathComponent;
-    }
-
-    NSString *stem = resolvedFile.lastPathComponent.stringByDeletingPathExtension;
-    return stem.length > 0 ? stem : fallbackHostID;
-}
-
-static void signFiles(NSArray<NSURL *> *files, NSURL * _Nullable appRootURL, NSData *data, NSString *password, NSProgress *progress,
+static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password, NSProgress *progress,
                       void (^completion)(BOOL, NSError *)) {
     NSError *error;
     SecIdentityRef identity = copyPKCS12Identity(data, password, &error);
@@ -229,16 +167,14 @@ static void signFiles(NSArray<NSURL *> *files, NSURL * _Nullable appRootURL, NSD
         return;
     }
 
-    id signingIdentity = CFBridgingRelease(identity);
+    NSDictionary *parameters = @{
+        (__bridge id)kSecCodeSignerIdentity: CFBridgingRelease(identity),
+        (__bridge id)kSecCodeSignerIdentifier: NSBundle.mainBundle.bundleIdentifier
+    };
     progress.totalUnitCount = files.count;
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSURL *url in files) {
         @autoreleasepool {
-            NSString *identifier = signingIdentifierForFile(url, appRootURL);
-            NSDictionary *parameters = @{
-                (__bridge id)kSecCodeSignerIdentity: signingIdentity,
-                (__bridge id)kSecCodeSignerIdentifier: identifier
-            };
             NSError *fileError = signFile(url, parameters);
             if (fileError) {
                 [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
@@ -266,7 +202,7 @@ static void signFiles(NSArray<NSURL *> *files, NSURL * _Nullable appRootURL, NSD
             completionHandler(NO, error ?: securityError(errSecCSNoMainExecutable, @"No Mach-O executables found"));
             return;
         }
-        signFiles(files, appURL, key, pass, progress, completionHandler);
+        signFiles(files, key, pass, progress, completionHandler);
     });
     return progress;
 }
@@ -274,7 +210,7 @@ static void signFiles(NSArray<NSURL *> *files, NSURL * _Nullable appRootURL, NSD
 + (NSProgress *)signWithFileURLs:(NSArray<NSURL *> *)fileURLs key:(NSData *)key pass:(NSString *)pass completionHandler:(void (^)(BOOL, NSError *))completionHandler {
     NSProgress *progress = [NSProgress progressWithTotalUnitCount:fileURLs.count];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        signFiles(fileURLs, nil, key, pass, progress, completionHandler);
+        signFiles(fileURLs, key, pass, progress, completionHandler);
     });
     return progress;
 }

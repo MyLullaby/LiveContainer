@@ -503,7 +503,11 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     }
 
     // Update patch
-    int currentPatchRev = 8;
+    int currentPatchRev = 7;
+    BOOL recoverRev8Sign = ([info[@"LCPatchRevision"] intValue] == 8);
+    if (recoverRev8Sign) {
+        forceSign = true;
+    }
     bool needPatch = [info[@"LCPatchRevision"] intValue] < currentPatchRev;
     if (needPatch || forceSign) {
         // copy-delete-move to avoid EXC_BAD_ACCESS (SIGKILL - CODESIGNING)
@@ -602,6 +606,10 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
             } else if (!checkCodeSignature(executablePath.UTF8String)) {
                 completetionHandler(NO, @"lc.signer.latestCertificateInvalidErr");
             } else {
+                if (recoverRev8Sign) {
+                    info[@"LCPatchRevision"] = @(currentPatchRev);
+                    [self save];
+                }
                 completetionHandler(YES, error.localizedDescription);
             }
         });
