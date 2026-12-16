@@ -42,6 +42,7 @@ void LCPluginPathRedirectInit(NSString *appBundlePath);
 
 extern uint32_t appMainImageIndex;
 extern const char *lcMainBundlePath;
+extern void* (*orig_dlsym)(void * __handle, const char * __symbol);
 extern uint32_t (*orig_dyld_image_count)(void);
 extern const struct mach_header* (*orig_dyld_get_image_header)(uint32_t image_index);
 extern const char* (*orig_dyld_get_image_name)(uint32_t image_index);

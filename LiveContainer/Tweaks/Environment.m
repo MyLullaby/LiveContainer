@@ -8,7 +8,7 @@ static const char *const hiddenVariables[] = {
     "LC_HOME_PATH", "LP_HOME_PATH", "LC_GLOBAL_TWEAKS_FOLDER", "LC_JITLESS_TEST_LOADED", "DYLD_INSERT_LIBRARIES"
 };
 static NSString *hostBundlePath;
-static char *(*originalGetenv)(const char *) = getenv;
+static char *(*originalGetenv)(const char *) = NULL;
 static NSDictionary *(*originalEnvironment)(id, SEL);
 
 static BOOL isHostCaller(const void *caller) {
@@ -26,6 +26,7 @@ static BOOL isHiddenDyldVariable(const char *name, const char *val) {
 }
 
 static char *hookGetenv(const char *name) {
+    if (!originalGetenv) return NULL;
     if (!name) return originalGetenv(name);
     for (NSUInteger i = 0; i < sizeof(hiddenVariables) / sizeof(*hiddenVariables); i++) {
         if (!strcmp(name, hiddenVariables[i]) && !isHostCaller(__builtin_return_address(0))) return NULL;
@@ -64,7 +65,15 @@ void EnvironmentGuestHooksInit(bool hideLiveContainer) {
     if ([hostBundlePath hasPrefix:@"/private/"]) hostBundlePath = [hostBundlePath substringFromIndex:8];
 
     // Preserve the real environment for LC and its bundled helpers, including TweakLoader.
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, getenv, hookGetenv, nil);
+    void *libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOLOAD);
+    void *symGetenv = libSystem ? dlsym(libSystem, "getenv") : NULL;
+    if (!symGetenv) {
+        symGetenv = dlsym(RTLD_DEFAULT, "getenv");
+    }
+    originalGetenv = (char *(*)(const char *))symGetenv;
+    if (originalGetenv) {
+        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)originalGetenv, hookGetenv, nil);
+    }
     // shortcut: API queries only; migrate host state before hiding direct environ access.
     Method method = class_getInstanceMethod(NSProcessInfo.class, @selector(environment));
     originalEnvironment = (void *)method_getImplementation(method);

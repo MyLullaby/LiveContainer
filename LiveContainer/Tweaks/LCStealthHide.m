@@ -67,28 +67,32 @@ static NSString *sGuestSigningIdentifier = nil;
 static NSString *sGuestApplicationIdentifier = nil;
 static NSDictionary *sGuestOriginalEntitlements = nil;
 static NSData *sGuestEntitlementsXMLData = nil;
+static char sGuestSigningIdentifierCString[256] = {0};
+static char sGuestTeamIDCString[64] = {0};
+static const void *sGuestEntitlementsXMLBytes = NULL;
+static size_t sGuestEntitlementsXMLLength = 0;
 static bool sGuestNeedsJIT = false;
 
-static const char * _Nonnull * (*orig_objc_copyImageNames)(unsigned int *outCount) = objc_copyImageNames;
-static const char * (*orig_class_getImageName)(Class cls) = class_getImageName;
-static const char * _Nonnull * (*orig_objc_copyClassNamesForImage)(const char *image, unsigned int *outCount) = objc_copyClassNamesForImage;
-static int (*orig_proc_regionfilename)(int pid, uint64_t address, void *buffer, uint32_t buffersize) = proc_regionfilename;
-static int (*orig_proc_pidinfo)(int pid, int flavor, uint64_t arg, void *buffer, int buffersize) = proc_pidinfo;
-static int (*orig_proc_pidpath)(int pid, void *buffer, uint32_t buffersize) = proc_pidpath;
+static const char * _Nonnull * (*orig_objc_copyImageNames)(unsigned int *outCount) = NULL;
+static const char * (*orig_class_getImageName)(Class cls) = NULL;
+static const char * _Nonnull * (*orig_objc_copyClassNamesForImage)(const char *image, unsigned int *outCount) = NULL;
+static int (*orig_proc_regionfilename)(int pid, uint64_t address, void *buffer, uint32_t buffersize) = NULL;
+static int (*orig_proc_pidinfo)(int pid, int flavor, uint64_t arg, void *buffer, int buffersize) = NULL;
+static int (*orig_proc_pidpath)(int pid, void *buffer, uint32_t buffersize) = NULL;
 
 static CFTypeRef (*orig_SecTaskCopyValueForEntitlement)(void *task, CFStringRef entitlement, CFErrorRef *error) = NULL;
 static CFDictionaryRef (*orig_SecTaskCopyValuesForEntitlements)(void *task, CFArrayRef entitlements, CFErrorRef *error) = NULL;
 static CFStringRef (*orig_SecTaskCopyTeamIdentifier)(void *task, CFErrorRef *error) = NULL;
 static CFStringRef (*orig_SecTaskCopySigningIdentifier)(void *task, CFErrorRef *error) = NULL;
 
-static int (*orig_csops)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize) = csops;
-static int (*orig_csops_audittoken)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token) = csops_audittoken;
+static int (*orig_csops)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize) = NULL;
+static int (*orig_csops_audittoken)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token) = NULL;
 
-static int (*orig_stat)(const char *path, struct stat *buf) = stat;
-static int (*orig_lstat)(const char *path, struct stat *buf) = lstat;
-static int (*orig_access)(const char *path, int amode) = access;
-static FILE *(*orig_fopen)(const char *filename, const char *mode) = fopen;
-static int (*orig_open)(const char *path, int oflag, ...) = open;
+static int (*orig_stat)(const char *path, struct stat *buf) = NULL;
+static int (*orig_lstat)(const char *path, struct stat *buf) = NULL;
+static int (*orig_access)(const char *path, int amode) = NULL;
+static FILE *(*orig_fopen)(const char *filename, const char *mode) = NULL;
+static int (*orig_open)(const char *path, int oflag, ...) = NULL;
 
 static const char *lcStripPrivatePrefix(const char *path) {
     if (!path) return "";
@@ -131,30 +135,52 @@ static bool lcIsHostBundlePath(const char *path) {
            (sLcMainBundleResolvedPath[0] != '\0' && lcHasNormalizedPrefix(path, sLcMainBundleResolvedPath));
 }
 
+static bool lcHasNormalizedPrefixLen(const char *path, size_t pathLen, const char *prefix) {
+    if (!path || pathLen == 0 || !prefix || prefix[0] == '\0') return false;
+    if (pathLen >= 9 && strncmp(path, "/private/", 9) == 0) {
+        path += 8;
+        pathLen -= 8;
+    }
+    const char *q = lcStripPrivatePrefix(prefix);
+    size_t qLen = strlen(q);
+    if (qLen == 0 || pathLen < qLen) return false;
+    if (strncmp(path, q, qLen) != 0) return false;
+    return pathLen == qLen || path[qLen] == '/';
+}
+
+static bool lcIsGuestPathLen(const char *path, size_t pathLen) {
+    return (sGuestAppBundlePath[0] != '\0' && lcHasNormalizedPrefixLen(path, pathLen, sGuestAppBundlePath)) ||
+           (sGuestAppBundleResolvedPath[0] != '\0' && lcHasNormalizedPrefixLen(path, pathLen, sGuestAppBundleResolvedPath));
+}
+
+static bool lcIsHostBundlePathLen(const char *path, size_t pathLen) {
+    return (sLcMainBundlePath[0] != '\0' && lcHasNormalizedPrefixLen(path, pathLen, sLcMainBundlePath)) ||
+           (sLcMainBundleResolvedPath[0] != '\0' && lcHasNormalizedPrefixLen(path, pathLen, sLcMainBundleResolvedPath));
+}
+
 static bool lcIsHiddenProvisionPath(const char *path) {
     if (!path || path[0] == '\0') {
         return false;
     }
     const char *slash = strrchr(path, '/');
-    const char *base = slash ? slash + 1 : path;
-    if (strcmp(base, "embedded.mobileprovision") != 0 || !slash) {
+    if (!slash || strcmp(slash + 1, "embedded.mobileprovision") != 0) {
         return false;
     }
 
     size_t parentLen = (size_t)(slash - path);
-    if (parentLen == 0 || parentLen >= PATH_MAX) {
+    while (parentLen > 1 && path[parentLen - 1] == '/') {
+        --parentLen;
+    }
+    if (parentLen >= 2 && path[parentLen - 2] == '/' && path[parentLen - 1] == '.') {
+        parentLen -= 2;
+        while (parentLen > 1 && path[parentLen - 1] == '/') {
+            --parentLen;
+        }
+    }
+    if (parentLen == 0) {
         return false;
     }
-    char parent[PATH_MAX];
-    memcpy(parent, path, parentLen);
-    parent[parentLen] = '\0';
-    while (parentLen > 1 && parent[parentLen - 1] == '/') {
-        parent[--parentLen] = '\0';
-    }
-    if (parentLen >= 2 && strcmp(parent + parentLen - 2, "/.") == 0) {
-        parent[parentLen - 2] = '\0';
-    }
-    return lcIsGuestPath(parent) || lcIsHostBundlePath(parent);
+    return lcIsGuestPathLen(path, parentLen) || lcIsHostBundlePathLen(path, parentLen);
 }
 
 static bool lcIsHiddenProvisionNSStringPath(NSString *path) {
@@ -295,9 +321,19 @@ static void lcStealthImageAdded(const struct mach_header *header, intptr_t slide
     }
 }
 
+static __thread __unsafe_unretained NSMutableDictionary<NSValue *, NSNumber *> *sStealthRegistrationCache = nil;
+
 static bool lcStealthIsGuestImage(const mach_header_u *header) {
     if (!header) {
         return false;
+    }
+    NSValue *cacheKey = nil;
+    if (sStealthRegistrationCache) {
+        cacheKey = [NSValue valueWithPointer:header];
+        NSNumber *cached = sStealthRegistrationCache[cacheKey];
+        if (cached) {
+            return cached.boolValue;
+        }
     }
     Dl_info dlInfo = {};
     const char *path = NULL;
@@ -306,10 +342,11 @@ static bool lcStealthIsGuestImage(const mach_header_u *header) {
     } else {
         path = lcFindImageNameForHeader((const struct mach_header *)header);
     }
-    if (!path || path[0] == '\0') {
-        return false;
+    bool isGuest = (path && path[0] != '\0' && lcIsGuestPath(path) && !LCStealthIsHiddenPath(path));
+    if (sStealthRegistrationCache && cacheKey) {
+        sStealthRegistrationCache[cacheKey] = @(isGuest);
     }
-    return lcIsGuestPath(path) && !LCStealthIsHiddenPath(path);
+    return isGuest;
 }
 
 bool LCStealthIsInternalAddress(const void *addr) {
@@ -335,6 +372,10 @@ bool LCStealthIsInternalAddress(const void *addr) {
 }
 
 static const char * _Nonnull *hook_objc_copyImageNames(unsigned int *outCount) {
+    if (!orig_objc_copyImageNames) {
+        if (outCount) *outCount = 0;
+        return NULL;
+    }
     if (LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return orig_objc_copyImageNames(outCount);
     }
@@ -363,6 +404,9 @@ static const char * _Nonnull *hook_objc_copyImageNames(unsigned int *outCount) {
 }
 
 static const char *hook_class_getImageName(Class cls) {
+    if (!orig_class_getImageName) {
+        return NULL;
+    }
     const char *name = orig_class_getImageName(cls);
     if (!name) return NULL;
     if (LCStealthIsInternalAddress(__builtin_return_address(0))) {
@@ -380,10 +424,18 @@ static const char * _Nonnull *hook_objc_copyClassNamesForImage(const char *image
         const char **empty = (const char **)calloc(1, sizeof(char *));
         return (const char * _Nonnull *)empty;
     }
+    if (!orig_objc_copyClassNamesForImage) {
+        if (outCount) *outCount = 0;
+        return NULL;
+    }
     return orig_objc_copyClassNamesForImage(image, outCount);
 }
 
 static int hook_proc_regionfilename(int pid, uint64_t address, void *buffer, uint32_t buffersize) {
+    if (!orig_proc_regionfilename) {
+        errno = ENOSYS;
+        return 0;
+    }
     int ret = orig_proc_regionfilename(pid, address, buffer, buffersize);
     if (LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return ret;
@@ -400,6 +452,10 @@ static int hook_proc_regionfilename(int pid, uint64_t address, void *buffer, uin
 }
 
 static int hook_proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize) {
+    if (!orig_proc_pidinfo) {
+        errno = ENOSYS;
+        return 0;
+    }
     int ret = orig_proc_pidinfo(pid, flavor, arg, buffer, buffersize);
     if (LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return ret;
@@ -419,6 +475,10 @@ static int hook_proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, in
 }
 
 static int hook_proc_pidpath(int pid, void *buffer, uint32_t buffersize) {
+    if (!orig_proc_pidpath) {
+        errno = ENOSYS;
+        return 0;
+    }
     int ret = orig_proc_pidpath(pid, buffer, buffersize);
     if (pid == getpid() &&
         !LCStealthIsInternalAddress(__builtin_return_address(0)) &&
@@ -578,6 +638,9 @@ static void lcInitGuestSigningIdentity(void) {
             }
         }
         sGuestTeamID = (teamID.length > 0) ? [teamID copy] : nil;
+        if (sGuestTeamID.length > 0) {
+            strlcpy(sGuestTeamIDCString, sGuestTeamID.UTF8String, sizeof(sGuestTeamIDCString));
+        }
 
         NSString *signingID = [appInfo[@"LCOriginalSigningIdentifier"] isKindOfClass:NSString.class]
             ? appInfo[@"LCOriginalSigningIdentifier"] : nil;
@@ -585,6 +648,9 @@ static void lcInitGuestSigningIdentity(void) {
             signingID = sGuestBundleIdentifier;
         }
         sGuestSigningIdentifier = (signingID.length > 0) ? [signingID copy] : nil;
+        if (sGuestSigningIdentifier.length > 0) {
+            strlcpy(sGuestSigningIdentifierCString, sGuestSigningIdentifier.UTF8String, sizeof(sGuestSigningIdentifierCString));
+        }
 
         NSString *appID = [sGuestOriginalEntitlements[@"application-identifier"] isKindOfClass:NSString.class]
             ? sGuestOriginalEntitlements[@"application-identifier"] : nil;
@@ -598,6 +664,10 @@ static void lcInitGuestSigningIdentity(void) {
                                                                                   format:NSPropertyListXMLFormat_v1_0
                                                                                  options:0
                                                                                    error:nil];
+            if (sGuestEntitlementsXMLData.length > 0) {
+                sGuestEntitlementsXMLBytes = sGuestEntitlementsXMLData.bytes;
+                sGuestEntitlementsXMLLength = sGuestEntitlementsXMLData.length;
+            }
         }
     });
 }
@@ -743,12 +813,12 @@ static int lcWriteCsopsStringBlob(const char *str, void *useraddr, size_t usersi
     return 0;
 }
 
-static int lcWriteCsopsEntitlementsBlob(NSData *xmlData, void *useraddr, size_t usersize) {
-    if (xmlData.length == 0) {
+static int lcWriteCsopsEntitlementsBlob(const void *xmlBytes, size_t xmlLen, void *useraddr, size_t usersize) {
+    if (!xmlBytes || xmlLen == 0) {
         errno = ENOENT;
         return -1;
     }
-    size_t totalLen = 8 + xmlData.length;
+    size_t totalLen = 8 + xmlLen;
     if (!useraddr || usersize < 8) {
         errno = ERANGE;
         return -1;
@@ -761,20 +831,20 @@ static int lcWriteCsopsEntitlementsBlob(NSData *xmlData, void *useraddr, size_t 
     }
     uint32_t hdr[2] = { OSSwapHostToBigInt32(0xfade7171u), OSSwapHostToBigInt32((uint32_t)totalLen) };
     memcpy(useraddr, hdr, sizeof(hdr));
-    memcpy((uint8_t *)useraddr + sizeof(hdr), xmlData.bytes, xmlData.length);
+    memcpy((uint8_t *)useraddr + sizeof(hdr), xmlBytes, xmlLen);
     return 0;
 }
 
 static bool lcHandleCsopsSelfPre(unsigned int ops, void *useraddr, size_t usersize, int *outResult) {
     switch (ops) {
         case LC_CS_OPS_IDENTITY:
-            *outResult = lcWriteCsopsStringBlob(sGuestSigningIdentifier.UTF8String, useraddr, usersize);
+            *outResult = lcWriteCsopsStringBlob(sGuestSigningIdentifierCString, useraddr, usersize);
             return true;
         case LC_CS_OPS_TEAMID:
-            *outResult = lcWriteCsopsStringBlob(sGuestTeamID.UTF8String, useraddr, usersize);
+            *outResult = lcWriteCsopsStringBlob(sGuestTeamIDCString, useraddr, usersize);
             return true;
         case LC_CS_OPS_ENTITLEMENTS_BLOB:
-            *outResult = lcWriteCsopsEntitlementsBlob(sGuestEntitlementsXMLData, useraddr, usersize);
+            *outResult = lcWriteCsopsEntitlementsBlob(sGuestEntitlementsXMLBytes, sGuestEntitlementsXMLLength, useraddr, usersize);
             return true;
         case LC_CS_OPS_BLOB:
         case LC_CS_OPS_DER_ENTITLEMENTS_BLOB:
@@ -813,14 +883,22 @@ static void lcSanitizeCsopsStatusPost(int ret, unsigned int ops, void *useraddr,
 
 static int hook_csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize) {
     pid_t selfPid = getpid();
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && (pid == 0 || pid == selfPid)) {
+    if ((pid == 0 || pid == selfPid) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         int handledRet = 0;
         if (lcHandleCsopsSelfPre(ops, useraddr, usersize, &handledRet)) {
             return handledRet;
         }
+        if (!orig_csops) {
+            errno = ENOSYS;
+            return -1;
+        }
         int ret = orig_csops(pid, ops, useraddr, usersize);
         lcSanitizeCsopsStatusPost(ret, ops, useraddr, usersize);
         return ret;
+    }
+    if (!orig_csops) {
+        errno = ENOSYS;
+        return -1;
     }
     return orig_csops(pid, ops, useraddr, usersize);
 }
@@ -828,14 +906,22 @@ static int hook_csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersi
 static int hook_csops_audittoken(pid_t pid, unsigned int ops, void *useraddr, size_t usersize, audit_token_t *token) {
     pid_t selfPid = getpid();
     bool isSelf = (pid == 0 || pid == selfPid || (token && (pid_t)token->val[5] == selfPid));
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && isSelf) {
+    if (isSelf && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         int handledRet = 0;
         if (lcHandleCsopsSelfPre(ops, useraddr, usersize, &handledRet)) {
             return handledRet;
         }
+        if (!orig_csops_audittoken) {
+            errno = ENOSYS;
+            return -1;
+        }
         int ret = orig_csops_audittoken(pid, ops, useraddr, usersize, token);
         lcSanitizeCsopsStatusPost(ret, ops, useraddr, usersize);
         return ret;
+    }
+    if (!orig_csops_audittoken) {
+        errno = ENOSYS;
+        return -1;
     }
     return orig_csops_audittoken(pid, ops, useraddr, usersize, token);
 }
@@ -843,32 +929,48 @@ static int hook_csops_audittoken(pid_t pid, unsigned int ops, void *useraddr, si
 #pragma mark - embedded.mobileprovision C File Hooks
 
 static int hook_stat(const char *path, struct stat *buf) {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionPath(path)) {
+    if (lcIsHiddenProvisionPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         errno = ENOENT;
+        return -1;
+    }
+    if (!orig_stat) {
+        errno = ENOSYS;
         return -1;
     }
     return orig_stat(path, buf);
 }
 
 static int hook_lstat(const char *path, struct stat *buf) {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionPath(path)) {
+    if (lcIsHiddenProvisionPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         errno = ENOENT;
+        return -1;
+    }
+    if (!orig_lstat) {
+        errno = ENOSYS;
         return -1;
     }
     return orig_lstat(path, buf);
 }
 
 static int hook_access(const char *path, int amode) {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionPath(path)) {
+    if (lcIsHiddenProvisionPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         errno = ENOENT;
+        return -1;
+    }
+    if (!orig_access) {
+        errno = ENOSYS;
         return -1;
     }
     return orig_access(path, amode);
 }
 
 static FILE *hook_fopen(const char *filename, const char *mode) {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionPath(filename)) {
+    if (lcIsHiddenProvisionPath(filename) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         errno = ENOENT;
+        return NULL;
+    }
+    if (!orig_fopen) {
+        errno = ENOSYS;
         return NULL;
     }
     return orig_fopen(filename, mode);
@@ -883,12 +985,16 @@ static int hook_open(const char *path, int oflag, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionPath(path)) {
+    if (lcIsHiddenProvisionPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         errno = ENOENT;
         return -1;
     }
+    if (!orig_open) {
+        errno = ENOSYS;
+        return -1;
+    }
     if (hasMode) {
-        return orig_open(path, oflag, mode);
+        return orig_open(path, oflag, (int)mode);
     }
     return orig_open(path, oflag);
 }
@@ -930,28 +1036,28 @@ static int hook_open(const char *path, int oflag, ...) {
 }
 
 - (nullable NSString *)lc_stealth_pathForResource:(nullable NSString *)name ofType:(nullable NSString *)ext {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsMobileProvisionResourceQuery(self, name, ext)) {
+    if (lcIsMobileProvisionResourceQuery(self, name, ext) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return nil;
     }
     return [self lc_stealth_pathForResource:name ofType:ext];
 }
 
 - (nullable NSString *)lc_stealth_pathForResource:(nullable NSString *)name ofType:(nullable NSString *)ext inDirectory:(nullable NSString *)subpath {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsMobileProvisionResourceQuery(self, name, ext)) {
+    if (lcIsMobileProvisionResourceQuery(self, name, ext) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return nil;
     }
     return [self lc_stealth_pathForResource:name ofType:ext inDirectory:subpath];
 }
 
 - (nullable NSURL *)lc_stealth_URLForResource:(nullable NSString *)name withExtension:(nullable NSString *)ext {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsMobileProvisionResourceQuery(self, name, ext)) {
+    if (lcIsMobileProvisionResourceQuery(self, name, ext) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return nil;
     }
     return [self lc_stealth_URLForResource:name withExtension:ext];
 }
 
 - (nullable NSURL *)lc_stealth_URLForResource:(nullable NSString *)name withExtension:(nullable NSString *)ext subdirectory:(nullable NSString *)subpath {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsMobileProvisionResourceQuery(self, name, ext)) {
+    if (lcIsMobileProvisionResourceQuery(self, name, ext) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return nil;
     }
     return [self lc_stealth_URLForResource:name withExtension:ext subdirectory:subpath];
@@ -962,14 +1068,14 @@ static int hook_open(const char *path, int oflag, ...) {
 @implementation NSFileManager (LCStealthHide)
 
 - (BOOL)lc_stealth_fileExistsAtPath:(NSString *)path {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return NO;
     }
     return [self lc_stealth_fileExistsAtPath:path];
 }
 
 - (BOOL)lc_stealth_fileExistsAtPath:(NSString *)path isDirectory:(nullable BOOL *)isDirectory {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         if (isDirectory) {
             *isDirectory = NO;
         }
@@ -988,14 +1094,14 @@ static int hook_open(const char *path, int oflag, ...) {
 @implementation NSData (LCStealthHide)
 
 - (nullable instancetype)lc_stealth_initWithContentsOfFile:(NSString *)path {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         return nil;
     }
     return [self lc_stealth_initWithContentsOfFile:path];
 }
 
 - (nullable instancetype)lc_stealth_initWithContentsOfFile:(NSString *)path options:(NSDataReadingOptions)readOptionsMask error:(NSError **)errorPtr {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         if (errorPtr) {
             *errorPtr = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:@{NSFilePathErrorKey: path}];
         }
@@ -1014,7 +1120,7 @@ static int hook_open(const char *path, int oflag, ...) {
 @implementation NSString (LCStealthHide)
 
 - (nullable instancetype)lc_stealth_initWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)enc error:(NSError **)error {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         if (error) {
             *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:@{NSFilePathErrorKey: path}];
         }
@@ -1024,7 +1130,7 @@ static int hook_open(const char *path, int oflag, ...) {
 }
 
 - (nullable instancetype)lc_stealth_initWithContentsOfFile:(NSString *)path usedEncoding:(nullable NSStringEncoding *)enc error:(NSError **)error {
-    if (!LCStealthIsInternalAddress(__builtin_return_address(0)) && lcIsHiddenProvisionNSStringPath(path)) {
+    if (lcIsHiddenProvisionNSStringPath(path) && !LCStealthIsInternalAddress(__builtin_return_address(0))) {
         if (error) {
             *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:@{NSFilePathErrorKey: path}];
         }
@@ -1065,6 +1171,16 @@ void LCStealthRegisterInternalRanges(void) {
     });
 }
 
+static void *lcResolveSystemSymbol(void *handle, const char *symbol) {
+    if (!symbol) return NULL;
+    void *(*resolver)(void *, const char *) = orig_dlsym ? orig_dlsym : dlsym;
+    void *sym = handle ? resolver(handle, symbol) : NULL;
+    if (!sym) {
+        sym = resolver(RTLD_DEFAULT, symbol);
+    }
+    return sym;
+}
+
 static void LCInstallSecTaskHooks(void) {
     void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOLOAD);
     if (!security) {
@@ -1074,22 +1190,22 @@ static void LCInstallSecTaskHooks(void) {
         return;
     }
 
-    void *symValue = dlsym(security, "SecTaskCopyValueForEntitlement");
+    void *symValue = lcResolveSystemSymbol(security, "SecTaskCopyValueForEntitlement");
     if (symValue) {
         orig_SecTaskCopyValueForEntitlement = (CFTypeRef (*)(void *, CFStringRef, CFErrorRef *))symValue;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symValue, hook_SecTaskCopyValueForEntitlement, lcStealthIsGuestImage);
     }
-    void *symValues = dlsym(security, "SecTaskCopyValuesForEntitlements");
+    void *symValues = lcResolveSystemSymbol(security, "SecTaskCopyValuesForEntitlements");
     if (symValues) {
         orig_SecTaskCopyValuesForEntitlements = (CFDictionaryRef (*)(void *, CFArrayRef, CFErrorRef *))symValues;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symValues, hook_SecTaskCopyValuesForEntitlements, lcStealthIsGuestImage);
     }
-    void *symTeam = dlsym(security, "SecTaskCopyTeamIdentifier");
+    void *symTeam = lcResolveSystemSymbol(security, "SecTaskCopyTeamIdentifier");
     if (symTeam) {
         orig_SecTaskCopyTeamIdentifier = (CFStringRef (*)(void *, CFErrorRef *))symTeam;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symTeam, hook_SecTaskCopyTeamIdentifier, lcStealthIsGuestImage);
     }
-    void *symSigning = dlsym(security, "SecTaskCopySigningIdentifier");
+    void *symSigning = lcResolveSystemSymbol(security, "SecTaskCopySigningIdentifier");
     if (symSigning) {
         orig_SecTaskCopySigningIdentifier = (CFStringRef (*)(void *, CFErrorRef *))symSigning;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symSigning, hook_SecTaskCopySigningIdentifier, lcStealthIsGuestImage);
@@ -1108,21 +1224,69 @@ void LCStealthHideInit(void) {
         LCStealthRegisterInternalRanges();
         lcInitGuestSigningIdentity();
 
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, objc_copyImageNames, hook_objc_copyImageNames, nil);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, class_getImageName, hook_class_getImageName, nil);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, objc_copyClassNamesForImage, hook_objc_copyClassNamesForImage, nil);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, proc_regionfilename, hook_proc_regionfilename, nil);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, proc_pidinfo, hook_proc_pidinfo, nil);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, proc_pidpath, hook_proc_pidpath, nil);
+        // Dynamically resolve system exports so Release constant-propagation cannot route orig_* through LiveContainerShared's GOT.
+        void *libObjc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOLOAD);
+        void *libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOLOAD);
 
+        orig_objc_copyImageNames = (const char * _Nonnull *(*)(unsigned int *))lcResolveSystemSymbol(libObjc, "objc_copyImageNames");
+        orig_class_getImageName = (const char *(*)(Class))lcResolveSystemSymbol(libObjc, "class_getImageName");
+        orig_objc_copyClassNamesForImage = (const char * _Nonnull *(*)(const char *, unsigned int *))lcResolveSystemSymbol(libObjc, "objc_copyClassNamesForImage");
+        orig_proc_regionfilename = (int (*)(int, uint64_t, void *, uint32_t))lcResolveSystemSymbol(libSystem, "proc_regionfilename");
+        orig_proc_pidinfo = (int (*)(int, int, uint64_t, void *, int))lcResolveSystemSymbol(libSystem, "proc_pidinfo");
+        orig_proc_pidpath = (int (*)(int, void *, uint32_t))lcResolveSystemSymbol(libSystem, "proc_pidpath");
+
+        orig_csops = (int (*)(pid_t, unsigned int, void *, size_t))lcResolveSystemSymbol(libSystem, "csops");
+        orig_csops_audittoken = (int (*)(pid_t, unsigned int, void *, size_t, audit_token_t *))lcResolveSystemSymbol(libSystem, "csops_audittoken");
+        orig_stat = (int (*)(const char *, struct stat *))lcResolveSystemSymbol(libSystem, "stat");
+        orig_lstat = (int (*)(const char *, struct stat *))lcResolveSystemSymbol(libSystem, "lstat");
+        orig_access = (int (*)(const char *, int))lcResolveSystemSymbol(libSystem, "access");
+        orig_fopen = (FILE *(*)(const char *, const char *))lcResolveSystemSymbol(libSystem, "fopen");
+        orig_open = (int (*)(const char *, int, ...))lcResolveSystemSymbol(libSystem, "open");
+
+        if (orig_objc_copyImageNames) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_objc_copyImageNames, hook_objc_copyImageNames, nil);
+        }
+        if (orig_class_getImageName) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_class_getImageName, hook_class_getImageName, nil);
+        }
+        if (orig_objc_copyClassNamesForImage) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_objc_copyClassNamesForImage, hook_objc_copyClassNamesForImage, nil);
+        }
+        if (orig_proc_regionfilename) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_regionfilename, hook_proc_regionfilename, nil);
+        }
+        if (orig_proc_pidinfo) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_pidinfo, hook_proc_pidinfo, nil);
+        }
+        if (orig_proc_pidpath) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_pidpath, hook_proc_pidpath, nil);
+        }
+
+        __attribute__((objc_precise_lifetime)) NSMutableDictionary<NSValue *, NSNumber *> *regCache = [NSMutableDictionary new];
+        sStealthRegistrationCache = regCache;
         LCInstallSecTaskHooks();
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, csops, hook_csops, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, csops_audittoken, hook_csops_audittoken, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, stat, hook_stat, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, lstat, hook_lstat, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, access, hook_access, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, fopen, hook_fopen, lcStealthIsGuestImage);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, open, hook_open, lcStealthIsGuestImage);
+        if (orig_csops) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_csops, hook_csops, lcStealthIsGuestImage);
+        }
+        if (orig_csops_audittoken) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_csops_audittoken, hook_csops_audittoken, lcStealthIsGuestImage);
+        }
+        if (orig_stat) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_stat, hook_stat, lcStealthIsGuestImage);
+        }
+        if (orig_lstat) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_lstat, hook_lstat, lcStealthIsGuestImage);
+        }
+        if (orig_access) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_access, hook_access, lcStealthIsGuestImage);
+        }
+        if (orig_fopen) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_fopen, hook_fopen, lcStealthIsGuestImage);
+        }
+        if (orig_open) {
+            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_open, hook_open, lcStealthIsGuestImage);
+        }
+        sStealthRegistrationCache = nil;
 
         Class bundleMeta = object_getClass(NSBundle.class);
         swizzle(bundleMeta, @selector(allBundles), @selector(lc_stealth_allBundles));
