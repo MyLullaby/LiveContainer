@@ -624,6 +624,186 @@ struct ui_CS_blob {
     uint32_t length;
 };
 
+static uint32_t lcReadBigEndianUInt32(const uint8_t *ptr) {
+    uint32_t val = 0;
+    memcpy(&val, ptr, sizeof(val));
+    return OSSwapBigToHostInt32(val);
+}
+
+NSDictionary<NSString *, id> *LCExtractMachOCodeSignatureInfo(const char *path) {
+    if (!path || path[0] == '\0') {
+        return nil;
+    }
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return nil;
+    }
+
+    struct stat s = {0};
+    if (fstat(fd, &s) != 0 || s.st_size < (off_t)sizeof(uint32_t)) {
+        close(fd);
+        return nil;
+    }
+
+    size_t fileSize = (size_t)s.st_size;
+    void *map = mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return nil;
+    }
+
+    const uint8_t *base = (const uint8_t *)map;
+    const uint8_t *slice = NULL;
+    size_t sliceSize = 0;
+
+    uint32_t topMagic = *(const uint32_t *)base;
+    if (topMagic == FAT_CIGAM && fileSize >= sizeof(struct fat_header)) {
+        const struct fat_header *fh = (const struct fat_header *)base;
+        uint32_t nfat = OSSwapInt32(fh->nfat_arch);
+        if (nfat <= (fileSize - sizeof(struct fat_header)) / sizeof(struct fat_arch)) {
+            const struct fat_arch *archs = (const struct fat_arch *)(base + sizeof(struct fat_header));
+            for (uint32_t i = 0; i < nfat; i++) {
+                if ((int32_t)OSSwapInt32(archs[i].cputype) == CPU_TYPE_ARM64) {
+                    uint64_t off = OSSwapInt32(archs[i].offset);
+                    uint64_t sz = OSSwapInt32(archs[i].size);
+                    if (off <= fileSize && sz <= fileSize - off && sz >= sizeof(struct mach_header_64)) {
+                        slice = base + off;
+                        sliceSize = (size_t)sz;
+                    }
+                    break;
+                }
+            }
+        }
+    } else if (topMagic == FAT_CIGAM_64 && fileSize >= sizeof(struct fat_header)) {
+        const struct fat_header *fh = (const struct fat_header *)base;
+        uint32_t nfat = OSSwapInt32(fh->nfat_arch);
+        if (nfat <= (fileSize - sizeof(struct fat_header)) / sizeof(struct fat_arch_64)) {
+            const struct fat_arch_64 *archs = (const struct fat_arch_64 *)(base + sizeof(struct fat_header));
+            for (uint32_t i = 0; i < nfat; i++) {
+                if ((int32_t)OSSwapInt32(archs[i].cputype) == CPU_TYPE_ARM64) {
+                    uint64_t off = OSSwapInt64(archs[i].offset);
+                    uint64_t sz = OSSwapInt64(archs[i].size);
+                    if (off <= fileSize && sz <= fileSize - off && sz >= sizeof(struct mach_header_64)) {
+                        slice = base + off;
+                        sliceSize = (size_t)sz;
+                    }
+                    break;
+                }
+            }
+        }
+    } else if (topMagic == MH_MAGIC_64 && fileSize >= sizeof(struct mach_header_64)) {
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)base;
+        if (mh->cputype == CPU_TYPE_ARM64) {
+            slice = base;
+            sliceSize = fileSize;
+        }
+    }
+
+    NSMutableDictionary<NSString *, id> *result = nil;
+    if (slice && sliceSize >= sizeof(struct mach_header_64)) {
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)slice;
+        if (mh->magic == MH_MAGIC_64 && mh->cputype == CPU_TYPE_ARM64 &&
+            mh->sizeofcmds <= sliceSize - sizeof(struct mach_header_64)) {
+            const uint8_t *cmdsStart = slice + sizeof(struct mach_header_64);
+            const uint8_t *cmdsEnd = cmdsStart + mh->sizeofcmds;
+            const uint8_t *cursor = cmdsStart;
+            uint32_t csOff = 0;
+            uint32_t csSize = 0;
+            bool foundCS = false;
+
+            for (uint32_t i = 0; i < mh->ncmds; i++) {
+                if ((size_t)(cmdsEnd - cursor) < sizeof(struct load_command)) {
+                    break;
+                }
+                const struct load_command *lc = (const struct load_command *)cursor;
+                if (lc->cmdsize < sizeof(struct load_command) || (size_t)(cmdsEnd - cursor) < lc->cmdsize) {
+                    break;
+                }
+                if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof(struct linkedit_data_command)) {
+                    const struct linkedit_data_command *csCmd = (const struct linkedit_data_command *)lc;
+                    csOff = csCmd->dataoff;
+                    csSize = csCmd->datasize;
+                    foundCS = true;
+                    break;
+                }
+                cursor += lc->cmdsize;
+            }
+
+            if (foundCS && csSize >= sizeof(struct ui_CS_SuperBlob) &&
+                (uint64_t)csOff <= sliceSize && (uint64_t)csSize <= sliceSize - csOff) {
+                const uint8_t *csBase = slice + csOff;
+                uint32_t superMagic = lcReadBigEndianUInt32(csBase);
+                uint32_t superLen = lcReadBigEndianUInt32(csBase + 4);
+                uint32_t count = lcReadBigEndianUInt32(csBase + 8);
+                if (superMagic == 0xfade0cc0 &&
+                    superLen >= sizeof(struct ui_CS_SuperBlob) &&
+                    superLen <= csSize &&
+                    count <= (superLen - sizeof(struct ui_CS_SuperBlob)) / sizeof(struct ui_CS_BlobIndex)) {
+                    result = [NSMutableDictionary dictionary];
+                    const uint8_t *indexBase = csBase + sizeof(struct ui_CS_SuperBlob);
+
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint32_t slotType = lcReadBigEndianUInt32(indexBase + i * sizeof(struct ui_CS_BlobIndex));
+                        uint32_t slotOffset = lcReadBigEndianUInt32(indexBase + i * sizeof(struct ui_CS_BlobIndex) + 4);
+                        if (slotOffset > superLen || superLen - slotOffset < sizeof(struct ui_CS_blob)) {
+                            continue;
+                        }
+
+                        const uint8_t *subBase = csBase + slotOffset;
+                        uint32_t subMagic = lcReadBigEndianUInt32(subBase);
+                        uint32_t subLen = lcReadBigEndianUInt32(subBase + 4);
+                        if (subLen < sizeof(struct ui_CS_blob) || subLen > superLen - slotOffset) {
+                            continue;
+                        }
+
+                        if (slotType == 0 && subMagic == 0xfade0c02 && subLen >= 24) {
+                            uint32_t version = lcReadBigEndianUInt32(subBase + 8);
+                            uint32_t identOffset = lcReadBigEndianUInt32(subBase + 20);
+                            if (identOffset >= 24 && identOffset < subLen) {
+                                size_t maxIdentLen = subLen - identOffset;
+                                const char *identPtr = (const char *)(subBase + identOffset);
+                                size_t identLen = strnlen(identPtr, maxIdentLen);
+                                if (identLen > 0 && identLen < maxIdentLen) {
+                                    NSString *ident = [[NSString alloc] initWithBytes:identPtr length:identLen encoding:NSUTF8StringEncoding];
+                                    if (ident.length > 0) {
+                                        result[@"signingIdentifier"] = ident;
+                                    }
+                                }
+                            }
+                            if (version >= 0x20200 && subLen >= 52) {
+                                uint32_t teamOffset = lcReadBigEndianUInt32(subBase + 48);
+                                if (teamOffset >= 52 && teamOffset < subLen) {
+                                    size_t maxTeamLen = subLen - teamOffset;
+                                    const char *teamPtr = (const char *)(subBase + teamOffset);
+                                    size_t teamLen = strnlen(teamPtr, maxTeamLen);
+                                    if (teamLen > 0 && teamLen < maxTeamLen) {
+                                        NSString *teamID = [[NSString alloc] initWithBytes:teamPtr length:teamLen encoding:NSUTF8StringEncoding];
+                                        if (teamID.length > 0) {
+                                            result[@"teamID"] = teamID;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (slotType == 5 && subMagic == 0xfade7171 && subLen > sizeof(struct ui_CS_blob)) {
+                            NSData *xmlData = [NSData dataWithBytes:subBase + sizeof(struct ui_CS_blob)
+                                                             length:subLen - sizeof(struct ui_CS_blob)];
+                            id parsed = xmlData ? [NSPropertyListSerialization propertyListWithData:xmlData options:0 format:nil error:nil] : nil;
+                            if ([parsed isKindOfClass:NSDictionary.class] && [(NSDictionary *)parsed count] > 0) {
+                                result[@"entitlements"] = parsed;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    munmap(map, fileSize);
+    close(fd);
+    return result.count > 0 ? [result copy] : nil;
+}
+
 
 struct code_signature_command* findSignatureCommand(struct mach_header_64* header) {
     uint8_t *imageHeaderPtr = (uint8_t*)header + sizeof(struct mach_header_64);

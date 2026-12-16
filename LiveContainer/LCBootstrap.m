@@ -887,6 +887,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         return appError;
     }
 
+    if (hideLiveContainer) {
+        LCPatchGuestMachOHeaderInMemory();
+    }
+
     // Go!
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
     recordLaunchStage(@"enteringMain");

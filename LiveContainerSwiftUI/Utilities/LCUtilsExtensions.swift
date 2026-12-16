@@ -190,7 +190,20 @@ extension LCUtils {
             }
         }
 
+        func collectFromCachedPlist(_ plistURL: URL) {
+            guard let data = try? Data(contentsOf: plistURL),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let entitlements = plist["LCOriginalEntitlements"] as? [String: Any],
+                  let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+                return
+            }
+            for group in groups where isSafeSinglePathComponent(group) && group != hostAppGroup {
+                found.insert(group)
+            }
+        }
+
         collectFromEntitlements(of: appURL.appendingPathComponent(executableName))
+        collectFromCachedPlist(appURL.appendingPathComponent("LCAppInfo.plist"))
         let pluginsDir = appURL.appendingPathComponent("PlugIns")
         if let plugins = try? fm.contentsOfDirectory(at: pluginsDir, includingPropertiesForKeys: nil) {
             for plugin in plugins where plugin.pathExtension == "appex" {
@@ -201,6 +214,7 @@ extension LCUtils {
                    isSafeSinglePathComponent(extExec) {
                     collectFromEntitlements(of: plugin.appendingPathComponent(extExec))
                 }
+                collectFromCachedPlist(plugin.appendingPathComponent("LCAppExtension.plist"))
             }
         }
 

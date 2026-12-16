@@ -10,6 +10,142 @@
 
 @implementation LCAppInfo
 
+static BOOL LCIsHostLiveContainerIdentifier(NSString *value) {
+    if (![value isKindOfClass:NSString.class] || value.length == 0) {
+        return NO;
+    }
+    NSString *lower = value.lowercaseString;
+    if ([lower containsString:@".com.kdt.livecontainer"] || [lower hasPrefix:@"com.kdt.livecontainer"]) {
+        return YES;
+    }
+    NSString *hostBundleID = NSBundle.mainBundle.bundleIdentifier.lowercaseString;
+    if (hostBundleID.length > 0 &&
+        ([lower isEqualToString:hostBundleID] || [lower hasSuffix:[@"." stringByAppendingString:hostBundleID]])) {
+        return YES;
+    }
+    return NO;
+}
+
+static NSDictionary *LCExtractProvisioningEntitlementsAtBundlePath(NSString *bundlePath) {
+    if (bundlePath.length == 0) {
+        return nil;
+    }
+    NSString *provPath = [bundlePath stringByAppendingPathComponent:@"embedded.mobileprovision"];
+    NSData *provData = [NSData dataWithContentsOfFile:provPath];
+    if (provData.length == 0) {
+        return nil;
+    }
+    NSData *startTag = [@"<plist" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *endTag = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange start = [provData rangeOfData:startTag options:0 range:NSMakeRange(0, provData.length)];
+    if (start.location == NSNotFound) {
+        return nil;
+    }
+    NSRange end = [provData rangeOfData:endTag options:0 range:NSMakeRange(start.location, provData.length - start.location)];
+    if (end.location == NSNotFound) {
+        return nil;
+    }
+    NSData *xmlData = [provData subdataWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)];
+    id prov = [NSPropertyListSerialization propertyListWithData:xmlData options:0 format:nil error:nil];
+    if ([prov isKindOfClass:NSDictionary.class] && [prov[@"Entitlements"] isKindOfClass:NSDictionary.class]) {
+        NSDictionary *entitlements = prov[@"Entitlements"];
+        return entitlements.count > 0 ? entitlements : nil;
+    }
+    return nil;
+}
+
+static NSDictionary *LCSanitizeOriginalEntitlements(NSDictionary *raw, NSString *guestBundleId) {
+    if (![raw isKindOfClass:NSDictionary.class] || raw.count == 0) {
+        return nil;
+    }
+    NSString *appID = [raw[@"application-identifier"] isKindOfClass:NSString.class] ? raw[@"application-identifier"] : nil;
+    if (appID.length > 0) {
+        if (LCIsHostLiveContainerIdentifier(appID)) {
+            return nil;
+        }
+        if (guestBundleId.length > 0 &&
+            !([appID isEqualToString:guestBundleId] || [appID hasSuffix:[@"." stringByAppendingString:guestBundleId]])) {
+            return nil;
+        }
+    }
+
+    NSMutableDictionary *sanitized = [raw mutableCopy];
+    for (NSString *arrayKey in @[@"keychain-access-groups", @"com.apple.security.application-groups"]) {
+        id value = sanitized[arrayKey];
+        if (![value isKindOfClass:NSArray.class]) {
+            continue;
+        }
+        NSMutableArray<NSString *> *filtered = [NSMutableArray array];
+        for (id entry in (NSArray *)value) {
+            if ([entry isKindOfClass:NSString.class] && [(NSString *)entry length] > 0 &&
+                !LCIsHostLiveContainerIdentifier((NSString *)entry)) {
+                [filtered addObject:entry];
+            }
+        }
+        if (filtered.count > 0) {
+            sanitized[arrayKey] = [filtered copy];
+        } else {
+            [sanitized removeObjectForKey:arrayKey];
+        }
+    }
+    return sanitized.count > 0 ? [sanitized copy] : nil;
+}
+
+static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
+                                                   NSString *execPath,
+                                                   NSString *guestBundleId,
+                                                   NSMutableDictionary *targetInfo) {
+    if (!targetInfo) {
+        return NO;
+    }
+    NSDictionary<NSString *, id> *sigInfo = LCExtractMachOCodeSignatureInfo(execPath.fileSystemRepresentation);
+    NSDictionary *entitlements = LCSanitizeOriginalEntitlements(sigInfo[@"entitlements"], guestBundleId);
+    if (!entitlements) {
+        entitlements = LCSanitizeOriginalEntitlements(LCExtractProvisioningEntitlementsAtBundlePath(bundlePath), guestBundleId);
+    }
+
+    NSString *signingID = [sigInfo[@"signingIdentifier"] isKindOfClass:NSString.class] ? sigInfo[@"signingIdentifier"] : nil;
+    if (signingID.length == 0 || LCIsHostLiveContainerIdentifier(signingID)) {
+        signingID = nil;
+    }
+
+    NSString *teamID = [entitlements[@"com.apple.developer.team-identifier"] isKindOfClass:NSString.class]
+        ? entitlements[@"com.apple.developer.team-identifier"] : nil;
+    if (teamID.length == 0) {
+        NSString *appID = [entitlements[@"application-identifier"] isKindOfClass:NSString.class]
+            ? entitlements[@"application-identifier"] : nil;
+        NSRange dotRange = [appID rangeOfString:@"."];
+        if (dotRange.location == 10) {
+            teamID = [appID substringToIndex:10];
+        }
+    }
+    if (teamID.length == 0) {
+        NSString *cdTeamID = [sigInfo[@"teamID"] isKindOfClass:NSString.class] ? sigInfo[@"teamID"] : nil;
+        if (cdTeamID.length > 0 && signingID.length > 0 &&
+            (guestBundleId.length == 0 || [signingID isEqualToString:guestBundleId])) {
+            NSString *hostTeamID = [LCSharedUtils teamIdentifier];
+            if (entitlements != nil || !hostTeamID.length || ![cdTeamID isEqualToString:hostTeamID]) {
+                teamID = cdTeamID;
+            }
+        }
+    }
+
+    BOOL updated = NO;
+    if (entitlements.count > 0 && ![targetInfo[@"LCOriginalEntitlements"] isEqual:entitlements]) {
+        targetInfo[@"LCOriginalEntitlements"] = entitlements;
+        updated = YES;
+    }
+    if (teamID.length > 0 && ![targetInfo[@"LCOriginalTeamID"] isEqual:teamID]) {
+        targetInfo[@"LCOriginalTeamID"] = teamID;
+        updated = YES;
+    }
+    if (signingID.length > 0 && ![targetInfo[@"LCOriginalSigningIdentifier"] isEqual:signingID]) {
+        targetInfo[@"LCOriginalSigningIdentifier"] = signingID;
+        updated = YES;
+    }
+    return updated;
+}
+
 - (instancetype)initWithBundlePath:(NSString*)bundlePath {
     self = [super init];
     self.isShared = false;
@@ -358,9 +494,16 @@
     }
     NSFileManager* fm = NSFileManager.defaultManager;
     NSString *execPath = [NSString stringWithFormat:@"%@/%@", appPath, _infoPlist[@"CFBundleExecutable"]];
-    
+    NSString *guestBundleId = [self bundleIdentifier];
+    if ([guestBundleId isEqualToString:@"Unknown"]) {
+        guestBundleId = infoPlist[@"CFBundleIdentifier"];
+    }
+    if (LCCaptureOriginalCodeSignatureMetadata(appPath, execPath, guestBundleId, info)) {
+        [self save];
+    }
+
     // Update patch
-    int currentPatchRev = 7;
+    int currentPatchRev = 8;
     bool needPatch = [info[@"LCPatchRevision"] intValue] < currentPatchRev;
     if (needPatch || forceSign) {
         // copy-delete-move to avoid EXC_BAD_ACCESS (SIGKILL - CODESIGNING)
@@ -480,6 +623,10 @@
         // copy remove rename
         NSString *executable = plist[@"CFBundleExecutable"];
         NSString *path = [bundlePath stringByAppendingPathComponent:executable];
+        NSString *extMetaPath = [bundlePath stringByAppendingPathComponent:@"LCAppExtension.plist"];
+        NSMutableDictionary *extInfo = [NSMutableDictionary dictionaryWithContentsOfFile:extMetaPath] ?: [NSMutableDictionary dictionary];
+        LCCaptureOriginalCodeSignatureMetadata(bundlePath, path, plist[@"CFBundleIdentifier"], extInfo);
+
         NSString *temporaryPath = [path stringByAppendingString:@".lcpatch"];
         NSError *fileError = nil;
         [fm removeItemAtPath:temporaryPath error:nil];
@@ -506,7 +653,8 @@
         [fm removeItemAtPath:temporaryPath error:nil];
         if (error) return error;
         // Keep extension-specific loader information separate from the app's.
-        [@{@"segCountMismatch": @(mismatch)} writeToFile:[bundlePath stringByAppendingPathComponent:@"LCAppExtension.plist"] atomically:YES];
+        extInfo[@"segCountMismatch"] = @(mismatch);
+        [extInfo writeBinToFile:extMetaPath atomically:YES];
     }
     return nil;
 }

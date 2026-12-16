@@ -20,4 +20,5 @@ uint64_t LCFindSymbolOffset(const char *basePath, const char *symbol);
 struct mach_header_64 *LCGetLoadedImageHeader(int i0, const char* name);
 NSString* getEntitlementXML(struct mach_header_64* header, void** entitlementXMLPtrOut);
 NSString* getExecutableEntitlementXML(NSString* path);
+NSDictionary<NSString *, id> *LCExtractMachOCodeSignatureInfo(const char *path);
 bool checkCodeSignature(const char* path);

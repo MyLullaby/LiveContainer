@@ -5,6 +5,7 @@
 //  Created by s s on 2025/2/7.
 //
 #include <dlfcn.h>
+#include <os/lock.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -58,17 +59,103 @@ static void ensureBreakpointExceptionHandler(void) {
 }
 
 static const struct mach_header *guestMainHeader;
+static bool filterLoadedImages;
+static os_unfair_lock sGuestHeaderPatchLock = OS_UNFAIR_LOCK_INIT;
 
-static void overwriteAppExecutableFileType(void) {
-    struct mach_header_64* appImageMachOHeader = (struct mach_header_64*)guestMainHeader;
-    kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(struct mach_header_64), false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
-    if(kret != KERN_SUCCESS) {
-        NSLog(@"[LC] failed to change appImageMachOHeader to rw");
-    } else {
-        NSLog(@"[LC] changed appImageMachOHeader to rw");
-        appImageMachOHeader->filetype = MH_EXECUTE;
-        builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(struct mach_header_64), false,  PROT_READ);
+void LCPatchGuestMachOHeaderInMemory(void) {
+    os_unfair_lock_lock(&sGuestHeaderPatchLock);
+    if (!filterLoadedImages || appExecutableFileTypeOverwritten || !guestMainHeader ||
+        guestMainHeader->magic != MH_MAGIC_64) {
+        os_unfair_lock_unlock(&sGuestHeaderPatchLock);
+        return;
     }
+
+    struct mach_header_64 *appImageMachOHeader = (struct mach_header_64 *)guestMainHeader;
+    const uint8_t *cmdsStart = (const uint8_t *)(appImageMachOHeader + 1);
+    const uint8_t *cmdsEnd = cmdsStart + appImageMachOHeader->sizeofcmds;
+    const uint8_t *cursor = cmdsStart;
+
+    uint64_t minExecOffset = UINT64_MAX;
+    uint32_t *cryptidPtr = NULL;
+
+    for (uint32_t i = 0; i < appImageMachOHeader->ncmds; i++) {
+        if ((size_t)(cmdsEnd - cursor) < sizeof(struct load_command)) {
+            break;
+        }
+        const struct load_command *cmd = (const struct load_command *)cursor;
+        if (cmd->cmdsize < sizeof(struct load_command) || (size_t)(cmdsEnd - cursor) < cmd->cmdsize) {
+            break;
+        }
+
+        if (cmd->cmd == LC_SEGMENT_64 && cmd->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            if (strncmp(seg->segname, "__TEXT", sizeof(seg->segname)) == 0) {
+                const struct section_64 *sections = (const struct section_64 *)(cursor + sizeof(struct segment_command_64));
+                size_t maxSects = (cmd->cmdsize - sizeof(struct segment_command_64)) / sizeof(struct section_64);
+                uint32_t nsects = seg->nsects < maxSects ? seg->nsects : (uint32_t)maxSects;
+                for (uint32_t j = 0; j < nsects; j++) {
+                    if (sections[j].size > 0 &&
+                        (sections[j].flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS))) {
+                        if (sections[j].offset < minExecOffset) {
+                            minExecOffset = sections[j].offset;
+                        }
+                    }
+                }
+            }
+        } else if (cmd->cmd == LC_ENCRYPTION_INFO_64 && cmd->cmdsize >= sizeof(struct encryption_info_command_64)) {
+            struct encryption_info_command_64 *enc = (struct encryption_info_command_64 *)cursor;
+            cryptidPtr = &enc->cryptid;
+        } else if (cmd->cmd == LC_ENCRYPTION_INFO && cmd->cmdsize >= sizeof(struct encryption_info_command)) {
+            struct encryption_info_command *enc = (struct encryption_info_command *)cursor;
+            cryptidPtr = &enc->cryptid;
+        }
+
+        cursor += cmd->cmdsize;
+    }
+
+    uintptr_t pageSize = (uintptr_t)vm_page_size;
+    if (pageSize == 0) {
+        pageSize = 0x4000;
+    }
+
+    uintptr_t cryptidPageStart = 0;
+    bool canPatchCryptid = false;
+    if (cryptidPtr != NULL && *cryptidPtr == 0) {
+        uintptr_t cryptidRelOffset = (uintptr_t)cryptidPtr - (uintptr_t)appImageMachOHeader;
+        cryptidPageStart = cryptidRelOffset & ~(pageSize - 1);
+        if ((uint64_t)(cryptidPageStart + pageSize) <= minExecOffset) {
+            canPatchCryptid = true;
+        }
+    }
+
+    if ((uint64_t)pageSize <= minExecOffset) {
+        kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
+        if (kret != KERN_SUCCESS) {
+            NSLog(@"[LC] failed to change appImageMachOHeader to rw");
+        } else {
+            NSLog(@"[LC] changed appImageMachOHeader to rw");
+            appImageMachOHeader->filetype = MH_EXECUTE;
+            appImageMachOHeader->flags |= MH_PIE;
+            appImageMachOHeader->flags &= ~MH_NO_REEXPORTED_DYLIBS;
+            if (canPatchCryptid && cryptidPageStart == 0) {
+                *cryptidPtr = 1;
+                canPatchCryptid = false;
+            }
+            builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ);
+        }
+    }
+
+    if (canPatchCryptid && cryptidPageStart > 0) {
+        vm_address_t cryptidPageAddr = (vm_address_t)((uintptr_t)appImageMachOHeader + cryptidPageStart);
+        kern_return_t kret = builtin_vm_protect(mach_task_self(), cryptidPageAddr, pageSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
+        if (kret == KERN_SUCCESS) {
+            *cryptidPtr = 1;
+            builtin_vm_protect(mach_task_self(), cryptidPageAddr, pageSize, false, PROT_READ);
+        }
+    }
+
+    appExecutableFileTypeOverwritten = true;
+    os_unfair_lock_unlock(&sGuestHeaderPatchLock);
 }
 
 static NSSet<NSString *> *hiddenPluginPaths;
@@ -103,7 +190,6 @@ static uint32_t loadedImageCount;
 static LCLoadedImage *visibleImages;
 static uint32_t visibleImageCount;
 static const struct mach_header *hostMainHeader;
-static bool filterLoadedImages;
 static pthread_mutex_t imageRecordsLock = PTHREAD_MUTEX_INITIALIZER;
 
 // Called only when dyld adds/removes an image, never during an app's image queries.
@@ -184,8 +270,7 @@ static LCLoadedImage visibleImageAtIndex(uint32_t index) {
     pthread_mutex_unlock(&imageRecordsLock);
     // No dyld calls while holding the records lock: load notifications hold dyld's lock.
     if (isGuest && !appExecutableFileTypeOverwritten) {
-        overwriteAppExecutableFileType();
-        appExecutableFileTypeOverwritten = true;
+        LCPatchGuestMachOHeaderInMemory();
     }
     return image;
 }
@@ -195,8 +280,7 @@ void* hook_dlsym(void * __handle, const char * __symbol) {
         if (!guestImageLoaded) return orig_dlsym(__handle, __symbol);
         if(strcmp(__symbol, MH_EXECUTE_SYM) == 0) {
             if(!appExecutableFileTypeOverwritten) {
-                overwriteAppExecutableFileType();
-                appExecutableFileTypeOverwritten = true;
+                LCPatchGuestMachOHeaderInMemory();
             }
             return (void*)guestMainHeader;
         }

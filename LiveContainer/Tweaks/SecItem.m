@@ -95,8 +95,20 @@ static BOOL LCIsLiveContainerHostGroup(NSString *group) {
     return [lower containsString:@".com.kdt.livecontainer"] || [lower hasPrefix:@"com.kdt.livecontainer"];
 }
 
-static NSDictionary *LCReadBundleEntitlements(NSBundle *bundle) {
+static NSDictionary *LCReadBundleMetaPlist(NSBundle *bundle, BOOL isExtension) {
+    if (!bundle.bundlePath.length) return nil;
+    NSString *metaName = isExtension ? @"LCAppExtension.plist" : @"LCAppInfo.plist";
+    NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:[bundle.bundlePath stringByAppendingPathComponent:metaName]];
+    return [meta isKindOfClass:NSDictionary.class] ? meta : nil;
+}
+
+static NSDictionary *LCReadBundleEntitlements(NSBundle *bundle, BOOL isExtension, NSDictionary *meta) {
     if (!bundle) return nil;
+    // 0. Try cached original guest entitlements saved before patching/re-signing.
+    NSDictionary *cached = meta ? meta[@"LCOriginalEntitlements"] : LCReadBundleMetaPlist(bundle, isExtension)[@"LCOriginalEntitlements"];
+    if ([cached isKindOfClass:NSDictionary.class] && cached.count > 0) {
+        return cached;
+    }
     // 1. Try Mach-O LC_CODE_SIGNATURE embedded entitlements XML.
     if (bundle.executablePath.length) {
         NSString *xml = getExecutableEntitlementXML(bundle.executablePath);
@@ -133,18 +145,27 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
                                                       NSURL *legacyExtensionStore) {
     NSBundle *activeBundle = activeBundlePath.length ? [NSBundle bundleWithPath:activeBundlePath] : nil;
     NSBundle *appBundle = appBundlePath.length ? [NSBundle bundleWithPath:appBundlePath] : nil;
+    NSDictionary *meta = LCReadBundleMetaPlist(activeBundle, isExtension);
     NSString *bundleID = activeBundle.bundleIdentifier;
+    if (!isExtension && [meta[@"doUseLCBundleId"] boolValue] &&
+        [meta[@"LCOrignalBundleIdentifier"] isKindOfClass:NSString.class] &&
+        [meta[@"LCOrignalBundleIdentifier"] length] > 0) {
+        bundleID = meta[@"LCOrignalBundleIdentifier"];
+    }
     if (!bundleID.length) {
         NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[activeBundlePath stringByAppendingPathComponent:@"Info.plist"]];
         bundleID = [info[@"CFBundleIdentifier"] isKindOfClass:NSString.class] ? info[@"CFBundleIdentifier"] : nil;
     }
 
-    NSDictionary *entitlements = LCReadBundleEntitlements(activeBundle);
+    NSDictionary *entitlements = LCReadBundleEntitlements(activeBundle, isExtension, meta);
     NSString *teamID = [entitlements[@"com.apple.developer.team-identifier"] isKindOfClass:NSString.class]
         ? entitlements[@"com.apple.developer.team-identifier"] : nil;
     NSString *appID = [entitlements[@"application-identifier"] isKindOfClass:NSString.class]
         ? entitlements[@"application-identifier"] : nil;
     if (appID && LCIsLiveContainerHostGroup(appID)) appID = nil;
+    if (!teamID.length && [meta[@"LCOriginalTeamID"] isKindOfClass:NSString.class] && [meta[@"LCOriginalTeamID"] length] > 0) {
+        teamID = meta[@"LCOriginalTeamID"];
+    }
 
     NSArray *rawGroups = [entitlements[@"keychain-access-groups"] isKindOfClass:NSArray.class]
         ? entitlements[@"keychain-access-groups"] : nil;
@@ -185,6 +206,8 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
 
     if (hasAuthenticEntitlements) {
         if (defaultGroup.length) [guestGroups addObject:defaultGroup];
+        // Keep bare bundleID readable for containers upgraded from before TeamID preservation.
+        if (bundleID.length) [guestGroups addObject:bundleID];
         ctx.allowedAccessGroups = guestGroups.set;
         ctx.enforceAccessGroups = YES;
     } else {
