@@ -139,7 +139,7 @@ extension LCUtils {
     private static func unpatchExecutable(at url: URL, originalAlignments: NSMutableDictionary?) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return }
-        if let err = LCParseMachO(url.path, false, { _, header, _, _ in
+        if let err = LCParseMachO(url.path, false, { _, header, _, _, _ in
             guard let header else { return }
             if header.pointee.cputype == CPU_TYPE_ARM64 {
                 LCUnpatchExecSlice(header)
