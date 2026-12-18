@@ -536,6 +536,9 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
                 if(patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) {
                     info[@"segCountMismatch"] = @YES;
                 }
+            } else {
+                // fix #1803: to make Security's codesign happy we change all slices' file type to MH_DYLIB
+                header->filetype = MH_DYLIB;
             }
             isEncrypted |= LCIsMachOEncrypted(header);
         });
@@ -650,6 +653,10 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
             if (!encrypted) {
                 int patchResult = LCPatchExecSlice(path.fileSystemRepresentation, header, size, false, reserveTweakLoaderSlot);
                 mismatch |= (patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) != 0;
+            }
+            // fix #1803: to make Security's codesign happy we change all slices' file type to MH_DYLIB
+            if (header->cputype != CPU_TYPE_ARM64) {
+                header->filetype = MH_DYLIB;
             }
         });
         if (!error && (!hasARM64 || encrypted)) {

@@ -32,10 +32,10 @@ static void installAppleDevelopmentIntermediate(void) {
     dispatch_once(&onceToken, ^{
         id intermediate;
         
-        CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+        CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
         intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
-
+        CFRetain(data);
         if (intermediate) {
             NSDictionary *query = @{
                 (__bridge id)kSecClass: (__bridge id)kSecClassCertificate,
@@ -314,9 +314,10 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
 }
 
 - (BOOL)checkValidityWithError:(NSError **)error {
-    CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
     id intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
+    CFRelease(data);
     
     NSArray *certificates = intermediate ? @[_certificate, intermediate] : @[_certificate];
     id basicPolicy = CFBridgingRelease(SecPolicyCreateBasicX509());
