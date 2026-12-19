@@ -49,6 +49,8 @@ for side in (False, True):
     if not side:
         for clone in ("LiveContainer2", "LiveContainer3"):
             clone_ipa = packages / f"{clone}.ipa"
+            if not clone_ipa.is_file() or clone_ipa.stat().st_size == 0:
+                raise FileNotFoundError(f"missing generated package: {clone_ipa}")
             with zipfile.ZipFile(clone_ipa) as archive:
                 clone_info = plistlib.loads(archive.read("Payload/LiveContainer.app/Info.plist"))
             clone_asset = packages / f"BariStore-{clone}.ipa"

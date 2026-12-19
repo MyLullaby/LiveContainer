@@ -65,6 +65,24 @@ jobs:
         run: |
           sh .github/build_github.sh
 
+      - name: Create LiveContainer2 and LiveContainer3 IPAs
+        run: |
+          rm -rf clone-payload
+          mkdir clone-payload
+          unzip -q LiveContainer.ipa -d clone-payload/base
+          for clone in LiveContainer2 LiveContainer3; do
+            rm -rf "clone-payload/$clone"
+            cp -R clone-payload/base "clone-payload/$clone"
+            app="clone-payload/$clone/Payload/LiveContainer.app"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleName $clone" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $clone" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.$clone" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $(echo "$clone" | tr '[:upper:]' '[:lower:]')" "$app/Info.plist" || true
+            (cd "clone-payload/$clone" && zip -qr "../../$clone.ipa" Payload)
+            test -s "$clone.ipa"
+          done
+          rm -rf clone-payload
+
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7
         with:
