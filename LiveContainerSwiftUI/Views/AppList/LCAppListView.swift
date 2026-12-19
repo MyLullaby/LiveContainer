@@ -107,7 +107,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var isViewAppeared = false
 
     private var usesLightText: Bool {
-        wallpaperStore.preset == .system ? colorScheme == .dark : wallpaperStore.useLightText
+        wallpaperStore.automaticLightText(darkMode: colorScheme == .dark)
     }
     
     @StateObject var searchContext = SearchContext()

@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CoreImage
 import PhotosUI
 import SwiftUI
 import UserNotifications
@@ -843,6 +844,20 @@ final class LCWallpaperStore: ObservableObject {
     @Published var customImage: UIImage?
     @Published var customLightImage: UIImage?
     @Published var customDarkImage: UIImage?
+
+    func automaticLightText(darkMode: Bool) -> Bool {
+        if preset == .system { return darkMode }
+        if preset == .dark || preset == .aurora || preset == .sunset || preset == .ocean { return true }
+        let image = darkMode ? (customDarkImage ?? customLightImage) : (customLightImage ?? customDarkImage)
+        guard let cg = image?.cgImage else { return useLightText }
+        let ci = CIImage(cgImage: cg)
+        let extent = ci.extent
+        let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: ci, kCIInputExtentKey: CIVector(cgRect: extent)])
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        var pixel = [UInt8](repeating: 0, count: 4)
+        if let output = filter?.outputImage { _ = context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil) }
+        return (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) < 145
+    }
     
     private var customImageURL: URL {
         let base = LCPath.lcGroupDocPath.path.isEmpty ? LCPath.docPath : LCPath.lcGroupDocPath
@@ -1006,7 +1021,7 @@ struct LCWallpaperSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var usesLightText: Bool {
-        store.preset == .system ? colorScheme == .dark : store.useLightText
+        store.automaticLightText(darkMode: colorScheme == .dark)
     }
     
     var body: some View {
