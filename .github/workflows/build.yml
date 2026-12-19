@@ -81,6 +81,14 @@ jobs:
             /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $display_name" "$app/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.$clone" "$app/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $(echo "$clone" | tr '[:upper:]' '[:lower:]')" "$app/Info.plist" || true
+            rm -rf "$app/PlugIns"
+            rm -rf "$app/Frameworks/SideStoreSupport.framework"
+            rm -rf "$app/Frameworks/SideStore.framework"
+            rm -rf "$app/Frameworks/SideStoreApp.framework"
+            rm -f "$app/Intents.intentdefinition" "$app/ViewApp.intentdefinition"
+            rm -rf "$app/Metadata.appintents"
+            /usr/libexec/PlistBuddy -c "Delete :INIntentsSupported" "$app/Info.plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Delete :NSUserActivityTypes" "$app/Info.plist" 2>/dev/null || true
             find "$app" -type f -path '*/InfoPlist.strings' -print0 | while IFS= read -r -d '' strings; do
               /usr/libexec/PlistBuddy -c "Set :CFBundleName $clone" "$strings" 2>/dev/null || true
               /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $display_name" "$strings" 2>/dev/null || true
