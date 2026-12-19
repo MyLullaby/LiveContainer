@@ -689,6 +689,12 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(!isSideStore && (spoofFingerprint || spoofModel)) {
         LCDeviceSpoofingBeginConfiguration();
         LCSetDeviceSpoofingEnabled(NO);
+    // Keep runtime fingerprint values isolated per LC container. This avoids
+    // two separately installed guests sharing the same boot-session identity
+    // while leaving hardware/model compatibility values untouched.
+    if (dataUUID.length > 0) {
+        LCSetSpoofedInstallationID(dataUUID);
+    }
         LCSetModelSpoofingEnabled(spoofModel);
         LCSetFingerprintSpoofingEnabled(spoofFingerprint);
         if (spoofModel) {
