@@ -207,10 +207,16 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSURL *url in files) {
         @autoreleasepool {
+            NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
+            NSLog(@"[LC Sign] begin %@ (%@ bytes)", url.path, attrs[NSFileSize] ?: @0);
             fixMachO(url);
+            NSLog(@"[LC Sign] Mach-O fixup complete %@", url.lastPathComponent);
             NSError *fileError = signFile(url, parameters);
             if (fileError) {
+                NSLog(@"[LC Sign] failed %@: %@", url.path, fileError.localizedDescription);
                 [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
+            } else {
+                NSLog(@"[LC Sign] signed %@", url.lastPathComponent);
             }
             progress.completedUnitCount++;
         }
