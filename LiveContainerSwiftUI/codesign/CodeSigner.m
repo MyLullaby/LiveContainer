@@ -158,8 +158,6 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
-static void fixMachO(NSURL *file);
-
 static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:
@@ -183,47 +181,6 @@ static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
     }
     [fm removeItemAtURL:directory error:nil];
     return error;
-}
-
-static void fixMachO(NSURL *file) {
-    LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
-        uint64_t commandsStart = sizeof(struct mach_header_64);
-        if (header->ncmds > 4096 || header->sizeofcmds > sliceSize ||
-            commandsStart > sliceSize - header->sizeofcmds) {
-            NSLog(@"[LC] invalid Mach-O load command area in %@", file);
-            return;
-        }
-        struct load_command *command = (struct load_command *)((uint8_t*)header + sizeof(struct mach_header_64));
-        for(int i = 0; i < header->ncmds; i++) {
-            uint64_t offset = (uint8_t *)command - (uint8_t *)header;
-            if (offset > sliceSize || sliceSize - offset < sizeof(struct load_command) ||
-                command->cmdsize < sizeof(struct load_command) ||
-                command->cmdsize > sliceSize - offset) {
-                NSLog(@"[LC] invalid Mach-O load command %d in %@", i, file);
-                break;
-            }
-            if (command->cmd == LC_CODE_SIGNATURE) {
-                if (command->cmdsize < sizeof(struct linkedit_data_command)) {
-                    NSLog(@"[LC] incomplete LC_CODE_SIGNATURE command %d in %@", i, file);
-                    break;
-                }
-                // fix #1794, malformed mach-o file, LC_CODE_SIGNATURE does not point to end of file
-                // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/include/security_codesigning/codesign_alloc.cpp#L244
-                struct linkedit_data_command* csCmd = (struct linkedit_data_command* )command;
-                if (csCmd->dataoff > sliceSize) {
-                    NSLog(@"[LC] invalid code signature offset in %@", file);
-                    break;
-                }
-                if (csCmd->datasize > sliceSize - csCmd->dataoff ||
-                    sliceSize - csCmd->dataoff - csCmd->datasize > 7) {
-                    csCmd->datasize = (uint32_t)(sliceSize - csCmd->dataoff);
-                }
-
-            }
-
-            command = (struct load_command *)((void *)command + command->cmdsize);
-        }
-    });
 }
 
 static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password, NSProgress *progress,
