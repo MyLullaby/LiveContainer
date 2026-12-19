@@ -46,5 +46,16 @@ for side in (False, True):
             }],
         }]
     }
+    if not side:
+        base_version = source["apps"][0]["versions"][0]
+        for clone in ("LiveContainer2", "LiveContainer3"):
+            source["apps"].append({
+                "name": clone,
+                "bundleIdentifier": f"com.kdt.{clone}",
+                "developerName": "MyLullaby",
+                "iconURL": icon,
+                "baristore": {"key": f"com.kdt.{clone}|LiveContainer.ipa", "copy": clone},
+                "versions": [dict(base_version, baristore={"copy": clone})],
+            })
     feed = packages / ("apps_sidestore.json" if side else "apps.json")
     feed.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n")
