@@ -46,15 +46,5 @@ for side in (False, True):
             }],
         }]
     }
-    if not side:
-        for clone in ("LiveContainer2", "LiveContainer3"):
-            clone_ipa = packages / f"{clone}.ipa"
-            if not clone_ipa.is_file() or clone_ipa.stat().st_size == 0:
-                raise FileNotFoundError(f"missing generated package: {clone_ipa}")
-            with zipfile.ZipFile(clone_ipa) as archive:
-                clone_info = plistlib.loads(archive.read("Payload/LiveContainer.app/Info.plist"))
-            clone_asset = packages / f"BariStore-{clone}.ipa"
-            clone_ipa.rename(clone_asset)
-            source["apps"].append({"name": clone, "bundleIdentifier": clone_info["CFBundleIdentifier"], "developerName": "MyLullaby", "iconURL": icon, "versions": [{"version": f"{clone_info['CFBundleShortVersionString']}.{build}", "date": os.environ["BUILD_DATE"], "downloadURL": f"{base}/{clone_asset.name}?build={build}", "size": clone_asset.stat().st_size, "sha256": hashlib.sha256(clone_asset.read_bytes()).hexdigest(), "minOSVersion": clone_info["MinimumOSVersion"]}]})
     feed = packages / ("apps_sidestore.json" if side else "apps.json")
     feed.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n")
