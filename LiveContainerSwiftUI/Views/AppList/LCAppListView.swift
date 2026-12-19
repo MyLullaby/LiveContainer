@@ -1566,7 +1566,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // setting used by the signing pipeline.
             let skipEncryptedAppVerification = LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") ||
                 sameBundleIdApp.contains { $0.uiDontSign }
-            if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked && !skipEncryptedAppVerification {
+            let authenticationEnabled = LCUtils.appGroupUserDefault.object(forKey: "LCRequireAuthenticationToShowHiddenApps") as? Bool ?? true
+            if authenticationEnabled && sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked && !skipEncryptedAppVerification {
                 do {
                     if !(try await LCUtils.authenticateUser()) {
                         self.installprogressVisible = false

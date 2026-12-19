@@ -189,7 +189,8 @@ struct LCPluginImportTargetView: View {
     @MainActor private func loadPlugins() async {
         guard paths == nil else { return }
         do {
-            if app.appInfo.isLocked && !sharedModel.isHiddenAppUnlocked {
+            let authenticationEnabled = LCUtils.appGroupUserDefault.object(forKey: "LCRequireAuthenticationToShowHiddenApps") as? Bool ?? true
+            if authenticationEnabled && app.appInfo.isLocked && !sharedModel.isHiddenAppUnlocked {
                 guard try await LCUtils.authenticateUser() else { dismiss(); return }
             }
             let snapshot = LCAppPlugins.AppSnapshot(app.appInfo)
