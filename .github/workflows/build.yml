@@ -76,3 +76,15 @@ jobs:
         with:
           name: ${{ env.scheme }}+SideStore.ipa
           path: ${{ env.scheme }}+SideStore.ipa
+
+      - name: Upload LiveContainer2
+        uses: actions/upload-artifact@v7
+        with:
+          name: LiveContainer2.ipa
+          path: LiveContainer2.ipa
+
+      - name: Upload LiveContainer3
+        uses: actions/upload-artifact@v7
+        with:
+          name: LiveContainer3.ipa
+          path: LiveContainer3.ipa

@@ -12,6 +12,20 @@ mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework ./tmp
 
 zip -r "$scheme.ipa" "Payload" -x "._*" -x ".DS_Store" -x "__MACOSX"
 
+# Generate the additional LiveContainer instances using the same mechanism as
+# the in-app multi-LC installer. BariStore will sign these packages on install.
+for clone in LiveContainer2 LiveContainer3; do
+  rm -rf "Payload-$clone"
+  cp -R Payload "Payload-$clone"
+  app="Payload-$clone/LiveContainer.app"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName $clone" "$app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $clone" "$app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.$clone" "$app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $(echo "$clone" | tr '[:upper:]' '[:lower:]')" "$app/Info.plist" || true
+  (cd "Payload-$clone" && zip -r "../$clone.ipa" Payload -x "._*" -x ".DS_Store" -x "__MACOSX")
+  rm -rf "Payload-$clone"
+done
+
 mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 
 # put sidestore related keys into Info.plist and settings bundle
