@@ -1607,6 +1607,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
         }
+        // A full backup carries the original app's storage domain. When it is
+        // imported as a new app, keep a shared app in the shared bundle tree so
+        // its containers and managed keychain resolve to the same owner paths.
+        if appToReplace == nil, backupManifest?.isShared == true {
+            outputFolder = LCPath.lcGroupBundlePath.appendingPathComponent(appRelativePath)
+        }
         try fm.createDirectory(at: outputFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let installation = outputFolder.deletingLastPathComponent().appendingPathComponent(".LCInstall-\(UUID().uuidString)")
         try fm.createDirectory(at: installation, withIntermediateDirectories: true)
@@ -1622,6 +1628,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 finalNewApp.isShared = appToReplace.uiIsShared
                 finalNewApp.isHidden = appToReplace.uiIsHidden
                 finalNewApp.isLocked = appToReplace.uiIsLocked
+            } else {
+                finalNewApp.isShared = backupManifest.isShared
             }
             LCUtils.applyGuestBackupAppSettings(from: backupManifest, to: finalNewApp)
         } else {

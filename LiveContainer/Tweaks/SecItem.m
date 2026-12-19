@@ -178,6 +178,17 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
     }
     if (appID.length) [guestGroups addObject:appID];
 
+    // App Groups are also valid access groups for Keychain clients. Preserve
+    // only groups explicitly declared by the guest entitlements. They come
+    // after the app identifier, matching Apple's default-group ordering.
+    NSArray *rawAppGroups = [entitlements[@"com.apple.security.application-groups"] isKindOfClass:NSArray.class]
+        ? entitlements[@"com.apple.security.application-groups"] : nil;
+    for (id entry in rawAppGroups) {
+        if (![entry isKindOfClass:NSString.class] || ![entry length]) continue;
+        if (LCIsLiveContainerHostGroup(entry)) continue;
+        [guestGroups addObject:entry];
+    }
+
     // Check whether the parsed entitlements genuinely belong to this guest binary (not overwritten by LC's profile).
     BOOL hasAuthenticEntitlements = NO;
     if (guestGroups.count > 0 && bundleID.length) {

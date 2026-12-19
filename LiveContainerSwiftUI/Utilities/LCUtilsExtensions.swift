@@ -56,6 +56,7 @@ struct LCGuestBackupManifest {
     let appGroupIDs: [String]
     let appInfo: [String: Any]
     let doUseLCBundleId: Bool
+    let isShared: Bool
     let containers: [LCGuestBackupContainerEntry]
 }
 
@@ -430,6 +431,7 @@ extension LCUtils {
                     "originalAppFolderName": request.relativeBundlePath,
                     "appInfo": sanitizedAppInfo,
                     "doUseLCBundleId": doUseLCBundleId,
+                    "isShared": request.isShared,
                     "containers": containerManifestEntries,
                     "appGroupIDs": backedUpAppGroupIDs
                 ]
@@ -518,6 +520,7 @@ extension LCUtils {
             appGroupIDs: appGroupIDs,
             appInfo: (dict["appInfo"] as? [String: Any]) ?? [:],
             doUseLCBundleId: (dict["doUseLCBundleId"] as? Bool) ?? false,
+            isShared: (dict["isShared"] as? Bool) ?? false,
             containers: containers
         )
     }
