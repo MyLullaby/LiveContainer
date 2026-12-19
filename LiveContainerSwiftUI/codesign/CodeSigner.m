@@ -158,6 +158,42 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
+static BOOL safelyRepairCodeSignature(NSURL *file) {
+    __block BOOL repaired = NO;
+    NSString *parseError = LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path,
+                                                                             struct mach_header_64 *header,
+                                                                             int fd,
+                                                                             void *filePtr,
+                                                                             uint64_t sliceSize) {
+        const uint64_t headerSize = sizeof(struct mach_header_64);
+        if (sliceSize < headerSize || header->ncmds > 4096 ||
+            header->sizeofcmds > sliceSize - headerSize) {
+            return;
+        }
+        uint8_t *commands = (uint8_t *)header + headerSize;
+        uint64_t remaining = header->sizeofcmds;
+        for (uint32_t index = 0; index < header->ncmds; index++) {
+            if (remaining < sizeof(struct load_command)) return;
+            struct load_command *command = (struct load_command *)commands;
+            if (command->cmdsize < sizeof(struct load_command) || command->cmdsize > remaining) return;
+            if (command->cmd == LC_CODE_SIGNATURE) {
+                if (command->cmdsize < sizeof(struct linkedit_data_command)) return;
+                struct linkedit_data_command *signature = (struct linkedit_data_command *)command;
+                if (signature->dataoff > sliceSize) return;
+                uint64_t available = sliceSize - signature->dataoff;
+                if (signature->datasize > available) {
+                    signature->datasize = (uint32_t)available;
+                    repaired = YES;
+                }
+            }
+            commands += command->cmdsize;
+            remaining -= command->cmdsize;
+        }
+    });
+    if (parseError.length) return NO;
+    return repaired;
+}
+
 static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:
@@ -176,6 +212,10 @@ static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
     // Let Apple's code signer rebuild the code signature. The previous custom
     // LC_CODE_SIGNATURE parser could crash on valid third-party Mach-O files.
     error = signFile(working, parameters);
+    if (error && safelyRepairCodeSignature(working)) {
+        NSLog(@"[LC Sign] retrying after safe code signature repair %@", url.lastPathComponent);
+        error = signFile(working, parameters);
+    }
     if (!error && rename(working.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
         error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
     }
