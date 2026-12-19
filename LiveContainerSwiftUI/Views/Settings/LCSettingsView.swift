@@ -787,6 +787,7 @@ enum LCWallpaperPreset: String, CaseIterable, Identifiable {
     case aurora
     case sunset
     case ocean
+    case dark
     case light
     case system
     case custom
@@ -798,6 +799,7 @@ enum LCWallpaperPreset: String, CaseIterable, Identifiable {
         case .aurora: return "lc.wallpaper.preset.aurora".loc
         case .sunset: return "lc.wallpaper.preset.sunset".loc
         case .ocean: return "lc.wallpaper.preset.ocean".loc
+        case .dark: return "深色"
         case .light: return "lc.wallpaper.preset.light".loc
         case .system: return "lc.wallpaper.preset.system".loc
         case .custom: return "lc.wallpaper.preset.custom".loc
@@ -806,7 +808,7 @@ enum LCWallpaperPreset: String, CaseIterable, Identifiable {
     
     var defaultLightText: Bool {
         switch self {
-        case .aurora, .sunset, .ocean, .custom: return true
+        case .aurora, .sunset, .ocean, .dark, .custom: return true
         case .light, .system: return false
         }
     }
@@ -939,6 +941,12 @@ struct LCWallpaperBackgroundView: View {
                 RadialGradient(colors: [Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.65), .clear], center: UnitPoint(x: 0.22, y: 0.2), startRadius: 10, endRadius: 360)
                 RadialGradient(colors: [Color(red: 0.18, green: 0.83, blue: 0.75).opacity(0.55), .clear], center: UnitPoint(x: 0.82, y: 0.72), startRadius: 10, endRadius: 360)
             }
+        case .dark:
+            LinearGradient(
+                colors: [Color(red: 0.015, green: 0.02, blue: 0.04), Color(red: 0.07, green: 0.09, blue: 0.14), Color(red: 0.01, green: 0.015, blue: 0.03)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .light:
             ZStack {
                 LinearGradient(

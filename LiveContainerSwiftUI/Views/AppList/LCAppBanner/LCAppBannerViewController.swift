@@ -246,7 +246,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
 
         if configuration.showDockPinAction {
             let inDock = LCAppSortManager.shared.isInDock(model)
-            let canPin = inDock || LCAppSortManager.shared.dockAppIds.count < 4
+            let canPin = inDock || LCAppSortManager.shared.dockAppIds.count < LCAppSortManager.maxDockApps
             sectionChildren.append(UIAction(
                 title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
                 image: UIImage(systemName: inDock ? "pin.slash" : "pin"),

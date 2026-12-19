@@ -413,6 +413,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let cellHeight: CGFloat = iconSize + (isRegular ? 32 : 28)
             let minColWidth: CGFloat = isRegular ? 104 : 76
             let availableWidth = max(200, geo.size.width - hPadding * 2)
+            let dockCapacity = LCAppSortManager.dockCapacity(availableWidth: availableWidth, iconSize: iconSize, regular: isRegular)
             let cols = max(4, Int((availableWidth + colSpacing) / (minColWidth + colSpacing)))
             let topInset: CGFloat = isRegular ? 18 : 12
             let dockReserved: CGFloat = iconSize + 24
@@ -422,7 +423,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let rows = max(2, Int(availableGridHeight / rowStep))
             let pageCapacity = max(1, cols * rows)
             let allApps = springBoardAllApps
-            let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
+            let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity, dockCapacity: dockCapacity)
             let isDragging = draggingAppId != nil
             let totalPages = isDragging && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
@@ -695,7 +696,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedAppSortManager.syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
             let dockCount = sharedAppSortManager.dockAppIds.count
             if !sharedAppSortManager.dockAppIds.contains(uid) {
-                if dockCount < 4 {
+                if dockCount < LCAppSortManager.maxDockApps {
                     lastSwapTime = now
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
                         sharedAppSortManager.pinToDock(uniqueId: uid)
@@ -877,7 +878,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         let inDock = sharedAppSortManager.isInDock(app)
-        let canPin = inDock || sharedAppSortManager.dockAppIds.count < 4
+        let canPin = inDock || sharedAppSortManager.dockAppIds.count < LCAppSortManager.maxDockApps
         mainActions.append(UIAction(
             title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
             image: UIImage(systemName: inDock ? "pin.slash" : "pin"),
@@ -1066,7 +1067,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
                 .frame(width: iconSize + (isRegular ? 18 : 12))
             }
-            if isDragging && !draggingIsInDock && dockApps.count < 4 {
+            if isDragging && !draggingIsInDock && dockApps.count < LCAppSortManager.maxDockApps {
                 RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
                     .fill(borderColor.opacity(isHoveringDock ? 0.14 : 0.05))
                     .overlay(
@@ -1559,7 +1560,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             
             // we found a hidden app, we need to authenticate before proceeding
-            if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
+            // When the global "don't sign encrypted apps" option is enabled,
+            // replacement installs must not trigger the extra authentication
+            // prompt either. This keeps overwrite installs consistent with the
+            // setting used by the signing pipeline.
+            let skipEncryptedAppVerification = LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") ||
+                sameBundleIdApp.contains { $0.uiDontSign }
+            if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked && !skipEncryptedAppVerification {
                 do {
                     if !(try await LCUtils.authenticateUser()) {
                         self.installprogressVisible = false

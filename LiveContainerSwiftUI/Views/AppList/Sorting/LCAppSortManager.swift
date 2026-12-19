@@ -58,6 +58,13 @@ enum AppSortType: String, CaseIterable {
 
 /// Manages the state and logic for sorting the list of applications.
 class LCAppSortManager: ObservableObject {
+    static let maxDockApps = 64
+
+    static func dockCapacity(availableWidth: CGFloat, iconSize: CGFloat, regular: Bool) -> Int {
+        let spacing: CGFloat = regular ? 12 : 8
+        let cellWidth = iconSize + (regular ? 18 : 12)
+        return max(1, Int((availableWidth + spacing) / (cellWidth + spacing)))
+    }
     
     static var shared: LCAppSortManager = LCAppSortManager()
     
@@ -165,7 +172,7 @@ class LCAppSortManager: ObservableObject {
         var updated = dockAppIds
         if let existingIdx = updated.firstIndex(of: uid) {
             updated.remove(at: existingIdx)
-        } else if updated.count >= 4 {
+        } else if updated.count >= Self.maxDockApps {
             return false
         }
         if let index, index >= 0, index <= updated.count {
@@ -204,7 +211,7 @@ class LCAppSortManager: ObservableObject {
     }
     
     /// Reconcile saved SpringBoard pages & dock with the currently installed visible apps.
-    func reconciledSpringBoardLayout(for allApps: [LCAppModel], pageCapacity: Int) -> (pages: [[LCAppModel]], dock: [LCAppModel]) {
+    func reconciledSpringBoardLayout(for allApps: [LCAppModel], pageCapacity: Int, dockCapacity: Int = LCAppSortManager.maxDockApps) -> (pages: [[LCAppModel]], dock: [LCAppModel]) {
         var appById: [String: LCAppModel] = [:]
         var orderedIds: [String] = []
         for app in allApps {
@@ -217,7 +224,7 @@ class LCAppSortManager: ObservableObject {
         var seen = Set<String>()
         var dock: [LCAppModel] = []
         for uid in dockAppIds {
-            if let app = appById[uid], seen.insert(uid).inserted, dock.count < 4 {
+            if let app = appById[uid], seen.insert(uid).inserted, dock.count < dockCapacity {
                 dock.append(app)
             }
         }

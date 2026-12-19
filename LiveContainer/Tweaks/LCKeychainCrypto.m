@@ -1,4 +1,5 @@
 #import "LCKeychainCrypto.h"
+#import "LCDebugLog.h"
 #import <CommonCrypto/CommonCrypto.h>
 #import <CommonCrypto/CommonKeyDerivation.h>
 #import <CommonCrypto/CommonRandom.h>
@@ -446,6 +447,7 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
     if (bucket == LCKeychainProtectionBucketUnlocked && [LCKeychainKeybag isSoftwareLockedForDirectory:self.directory]) {
         if (status) *status = errSecInteractionNotAllowed;
         if (reason) *reason = @"keybag-locked";
+        LCDebugLog(@"Keychain", @"key material unavailable bucket=unlocked state=software-locked directory=%@", self.directory.path);
         return NO;
     }
     [self.keyLock lock];
@@ -467,6 +469,7 @@ static NSString *LCKeychainDirectoryKey(NSURL *directory) {
     if (!available) {
         if (status) *status = errSecInteractionNotAllowed;
         if (reason) *reason = @"keybag-locked";
+        LCDebugLog(@"Keychain", @"key material unavailable bucket=%ld state=missing-key directory=%@", (long)bucket, self.directory.path);
         return NO;
     }
     return YES;
