@@ -844,11 +844,21 @@ final class LCWallpaperStore: ObservableObject {
     @Published var customImage: UIImage?
     @Published var customLightImage: UIImage?
     @Published var customDarkImage: UIImage?
+    private var cachedLightTextForLight = false
+    private var cachedLightTextForDark = true
 
     func automaticLightText(darkMode: Bool) -> Bool {
         if preset == .system { return darkMode }
         if preset == .dark || preset == .aurora || preset == .sunset || preset == .ocean { return true }
-        let image = darkMode ? (customDarkImage ?? customLightImage) : (customLightImage ?? customDarkImage)
+        return darkMode ? cachedLightTextForDark : cachedLightTextForLight
+    }
+
+    private func recalculateTextColorCache() {
+        cachedLightTextForLight = calculateLightText(for: customLightImage ?? customDarkImage)
+        cachedLightTextForDark = calculateLightText(for: customDarkImage ?? customLightImage)
+    }
+
+    private func calculateLightText(for image: UIImage?) -> Bool {
         guard let cg = image?.cgImage else { return useLightText }
         let ci = CIImage(cgImage: cg)
         let extent = ci.extent
@@ -875,6 +885,7 @@ final class LCWallpaperStore: ObservableObject {
         self.customImage = Self.loadImage(from: customImageURL)
         self.customLightImage = Self.loadImage(from: customLightImageURL)
         self.customDarkImage = Self.loadImage(from: customDarkImageURL)
+        recalculateTextColorCache()
     }
     
     private static func loadImage(from url: URL) -> UIImage? {
@@ -900,6 +911,7 @@ final class LCWallpaperStore: ObservableObject {
         try? data.write(to: url, options: .atomic)
         DispatchQueue.main.async {
             if dark { self.customDarkImage = resized } else { self.customLightImage = resized }
+            self.recalculateTextColorCache()
             self.preset = .custom
         }
     }
