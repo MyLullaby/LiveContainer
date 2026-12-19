@@ -301,6 +301,11 @@ static OSStatus LCKeychainResolveAccessGroup(NSString *requestedGroup,
         }
         if (context.enforceAccessGroups) {
             if (reason) *reason = @"access-group-not-entitled";
+            LCDebugLog(@"Keychain", @"access-group denied requested=%@ allowed=%@ default=%@ enforce=%d",
+                       requestedGroup,
+                       [context.allowedAccessGroups.allObjects componentsJoinedByString:@","],
+                       context.defaultAccessGroup ?: @"",
+                       context.enforceAccessGroups);
             return errSecMissingEntitlement;
         }
     }
