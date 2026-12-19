@@ -175,9 +175,8 @@ static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
         return error;
     }
 
-    // All Mach-O mutations happen on the temporary copy. The original bundle
-    // remains untouched if parsing or signing fails.
-    fixMachO(working);
+    // Let Apple's code signer rebuild the code signature. The previous custom
+    // LC_CODE_SIGNATURE parser could crash on valid third-party Mach-O files.
     error = signFile(working, parameters);
     if (!error && rename(working.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
         error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
