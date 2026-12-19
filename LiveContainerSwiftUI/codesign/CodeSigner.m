@@ -158,6 +158,34 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
+static void fixMachO(NSURL *file);
+
+static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+                        [@".lc-pre-sign-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSError *error = nil;
+    if (![fm createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:&error]) {
+        return error;
+    }
+
+    NSURL *working = [directory URLByAppendingPathComponent:url.lastPathComponent];
+    if (![fm copyItemAtURL:url toURL:working error:&error]) {
+        [fm removeItemAtURL:directory error:nil];
+        return error;
+    }
+
+    // All Mach-O mutations happen on the temporary copy. The original bundle
+    // remains untouched if parsing or signing fails.
+    fixMachO(working);
+    error = signFile(working, parameters);
+    if (!error && rename(working.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
+        error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+    }
+    [fm removeItemAtURL:directory error:nil];
+    return error;
+}
+
 static void fixMachO(NSURL *file) {
     LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
         uint64_t commandsStart = sizeof(struct mach_header_64);
@@ -218,9 +246,7 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
         @autoreleasepool {
             NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
             NSLog(@"[LC Sign] begin %@ (%@ bytes)", url.path, attrs[NSFileSize] ?: @0);
-            fixMachO(url);
-            NSLog(@"[LC Sign] Mach-O fixup complete %@", url.lastPathComponent);
-            NSError *fileError = signFile(url, parameters);
+            NSError *fileError = signFileAtomically(url, parameters);
             if (fileError) {
                 NSLog(@"[LC Sign] failed %@: %@", url.path, fileError.localizedDescription);
                 [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
