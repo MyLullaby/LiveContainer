@@ -364,11 +364,23 @@ static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
 }
 
 BOOL LCManagedKeychainHooksInit(NSString *bundlePath, NSString *containerPath, NSURL *store, NSString *legacyAlias) {
+    // Built-in SideStore is a host utility and must retain access to the real
+    // system keychain for certificates and refresh credentials. Keep this as
+    // a keychain mode decision at the installation boundary so future managed
+    // keychain features do not need scattered SideStore special cases.
+    if (NSUserDefaults.isSideStore) {
+        LCDebugLog(@"Keychain", @"mode=system guest=SideStore managed-hooks=disabled");
+        return YES;
+    }
     (void)legacyAlias;
     return LCManagedKeychainHooksInstallInternal(bundlePath, bundlePath, containerPath, store, nil, NO);
 }
 
 BOOL LCManagedKeychainHooksInitForExtension(NSString *appBundlePath, NSString *extensionBundlePath, NSString *containerPath, NSURL *sharedStore, NSURL *legacyExtensionStore) {
+    if (NSUserDefaults.isSideStore) {
+        LCDebugLog(@"Keychain", @"mode=system guest=SideStore extension-managed-hooks=disabled");
+        return YES;
+    }
     return LCManagedKeychainHooksInstallInternal(appBundlePath, extensionBundlePath, containerPath, sharedStore, legacyExtensionStore, YES);
 }
 
