@@ -74,10 +74,17 @@ jobs:
             rm -rf "clone-payload/$clone"
             cp -R clone-payload/base "clone-payload/$clone"
             app="clone-payload/$clone/Payload/LiveContainer.app"
+            display_name="$clone"
+            [ "$clone" = "LiveContainer2" ] && display_name="LCalendar"
+            [ "$clone" = "LiveContainer3" ] && display_name="LStar"
             /usr/libexec/PlistBuddy -c "Set :CFBundleName $clone" "$app/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $clone" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $display_name" "$app/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.$clone" "$app/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $(echo "$clone" | tr '[:upper:]' '[:lower:]')" "$app/Info.plist" || true
+            find "$app" -type f -path '*/InfoPlist.strings' -print0 | while IFS= read -r -d '' strings; do
+              /usr/libexec/PlistBuddy -c "Set :CFBundleName $clone" "$strings" 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $display_name" "$strings" 2>/dev/null || true
+            done
             (cd "clone-payload/$clone" && zip -qr "../../$clone.ipa" Payload)
             test -s "$clone.ipa"
           done
