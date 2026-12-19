@@ -841,11 +841,15 @@ final class LCWallpaperStore: ObservableObject {
     }
     
     @Published var customImage: UIImage?
+    @Published var customLightImage: UIImage?
+    @Published var customDarkImage: UIImage?
     
     private var customImageURL: URL {
         let base = LCPath.lcGroupDocPath.path.isEmpty ? LCPath.docPath : LCPath.lcGroupDocPath
         return base.appendingPathComponent("LCWallpaper.jpg")
     }
+    private var customLightImageURL: URL { customImageURL.deletingLastPathComponent().appendingPathComponent("LCWallpaper-light.jpg") }
+    private var customDarkImageURL: URL { customImageURL.deletingLastPathComponent().appendingPathComponent("LCWallpaper-dark.jpg") }
     
     private init() {
         let savedPreset = LCWallpaperPreset(rawValue: defaults.string(forKey: "LCWallpaperPreset") ?? "") ?? .aurora
@@ -854,6 +858,8 @@ final class LCWallpaperStore: ObservableObject {
         self.dimOpacity = defaults.object(forKey: "LCWallpaperDim") as? Double ?? 0.12
         self.useLightText = defaults.object(forKey: "LCWallpaperLightText") as? Bool ?? savedPreset.defaultLightText
         self.customImage = Self.loadImage(from: customImageURL)
+        self.customLightImage = Self.loadImage(from: customLightImageURL)
+        self.customDarkImage = Self.loadImage(from: customDarkImageURL)
     }
     
     private static func loadImage(from url: URL) -> UIImage? {
@@ -862,6 +868,9 @@ final class LCWallpaperStore: ObservableObject {
     }
     
     func saveCustomImage(_ image: UIImage) {
+        saveCustomImage(image, dark: false)
+    }
+    func saveCustomImage(_ image: UIImage, dark: Bool) {
         let maxSide: CGFloat = 2400
         let size = image.size
         let scale = min(1.0, maxSide / max(size.width, size.height))
@@ -872,16 +881,19 @@ final class LCWallpaperStore: ObservableObject {
         }
         guard let data = resized.jpegData(compressionQuality: 0.85) else { return }
         try? FileManager.default.createDirectory(at: customImageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: customImageURL, options: .atomic)
+        let url = dark ? customDarkImageURL : customLightImageURL
+        try? data.write(to: url, options: .atomic)
         DispatchQueue.main.async {
-            self.customImage = resized
+            if dark { self.customDarkImage = resized } else { self.customLightImage = resized }
             self.preset = .custom
         }
     }
     
     func clearCustomImage() {
         try? FileManager.default.removeItem(at: customImageURL)
-        customImage = nil
+        try? FileManager.default.removeItem(at: customLightImageURL)
+        try? FileManager.default.removeItem(at: customDarkImageURL)
+        customImage = nil; customLightImage = nil; customDarkImage = nil
         if preset == .custom {
             preset = .aurora
         }
@@ -972,7 +984,7 @@ struct LCWallpaperBackgroundView: View {
                 )
             }
         case .custom:
-            if let image = store.customImage {
+            if let image = (colorScheme == .dark ? (store.customDarkImage ?? store.customLightImage) : (store.customLightImage ?? store.customDarkImage)) {
                 GeometryReader { geo in
                     Image(uiImage: image)
                         .resizable()
@@ -990,6 +1002,7 @@ struct LCWallpaperBackgroundView: View {
 struct LCWallpaperSettingsView: View {
     @ObservedObject private var store = LCWallpaperStore.shared
     @State private var showingPhotoPicker = false
+    @State private var choosingDarkWallpaper = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var usesLightText: Bool {
@@ -1019,18 +1032,22 @@ struct LCWallpaperSettingsView: View {
             
             Section {
                 Picker("lc.wallpaper.preset".loc, selection: $store.preset) {
-                    ForEach(LCWallpaperPreset.allCases.filter { $0 != .custom || store.customImage != nil }) { preset in
+                    ForEach(LCWallpaperPreset.allCases.filter { $0 != .custom || store.customLightImage != nil || store.customDarkImage != nil }) { preset in
                         Text(preset.displayName).tag(preset)
                     }
                 }
                 
                 Button {
-                    showingPhotoPicker = true
+                    choosingDarkWallpaper = false; showingPhotoPicker = true
                 } label: {
                     Label("lc.wallpaper.choosePhoto".loc, systemImage: "photo.on.rectangle")
                 }
+
+                Button { choosingDarkWallpaper = true; showingPhotoPicker = true } label: {
+                    Label("设置暗色壁纸", systemImage: "moon.fill")
+                }
                 
-                if store.customImage != nil {
+                if store.customLightImage != nil || store.customDarkImage != nil {
                     Button(role: .destructive) {
                         store.clearCustomImage()
                     } label: {
@@ -1069,7 +1086,7 @@ struct LCWallpaperSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingPhotoPicker) {
             LCPhotoLibraryPicker { image in
-                store.saveCustomImage(image)
+                store.saveCustomImage(image, dark: choosingDarkWallpaper)
             }
         }
     }
