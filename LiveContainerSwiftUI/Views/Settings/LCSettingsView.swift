@@ -87,6 +87,18 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                // Keep the App Group diagnostic available in LiveContainer2/3.
+                // Those copies intentionally have multiLCStatus == 2 and do
+                // not show the certificate/JIT-less section below.
+                Section {
+                    NavigationLink {
+                        LCJITLessDiagnoseView()
+                    } label: {
+                        Text("lc.settings.jitlessDiagnose".loc)
+                    }
+                } header: {
+                    Text("lc.settings.jitLess".loc)
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
