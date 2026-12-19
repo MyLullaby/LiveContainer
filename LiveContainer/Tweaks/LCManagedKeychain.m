@@ -272,7 +272,11 @@ static OSStatus LCKeychainResolveAccessGroup(NSString *requestedGroup,
     }
     NSString *effectiveGroup = requestedGroup.length ? requestedGroup : (isAdd ? context.defaultAccessGroup : nil);
     if (effectiveGroup && LCKeychainIsPeerGroup(context, effectiveGroup)) {
-        if (reason) *reason = @"access-group-not-entitled";
+        if (reason) *reason = [NSString stringWithFormat:@"access-group-not-entitled requested=%@ allowed=%@ default=%@ enforce=%d peer-group=1",
+                               requestedGroup,
+                               [context.allowedAccessGroups.allObjects componentsJoinedByString:@","],
+                               context.defaultAccessGroup ?: @"",
+                               context.enforceAccessGroups];
         return errSecMissingEntitlement;
     }
     if (!requestedGroup.length) {
