@@ -1,0 +1,50 @@
+name: Publish BariStore sources
+
+on:
+  workflow_run:
+    workflows: ["Xcode - Build"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'MyLullaby/LiveContainer' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency: baristore-nightly
+    env:
+      BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+      BUILD_VERSION: ${{ github.event.workflow_run.run_number }}.${{ github.event.workflow_run.run_attempt }}
+      BUILD_DATE: ${{ github.event.workflow_run.updated_at }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: 'LiveContainer*.ipa'
+          merge-multiple: true
+          path: packages
+      - name: Validate both packages and generate sources
+        run: python3 .github/baristore.py
+      - name: Publish packages before their indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$current" != "$BUILD_SHA" ]]; then
+            echo "A newer commit is on main. Skipping this build."
+            exit 0
+          fi
+          gh release upload nightly packages/BariStore-*.ipa --clobber
+          gh release upload nightly packages/apps.json packages/apps_sidestore.json --clobber
