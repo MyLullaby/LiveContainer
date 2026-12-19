@@ -560,6 +560,7 @@ class LCAppModel: ObservableObject, Hashable {
     private func signApp(_ info: LCAppInfo, force: Bool) async throws {
         var signError : String? = nil
         var signSuccess = false
+        LCDebugLog.record("sign start bundle=\(info.bundleIdentifier() ?? "unknown") path=\(info.bundlePath()) force=\(force) patch=\(info.info()["LCPatchRevision"] ?? "none")", category: "Signing")
         defer {
             Task{ await MainActor.run {
                 self.isSigningInProgress = false
@@ -572,6 +573,7 @@ class LCAppModel: ObservableObject, Hashable {
             info.patchExecAndSignIfNeed(completionHandler: { success, error in
                 signError = error;
                 signSuccess = success;
+                LCDebugLog.record("sign callback bundle=\(info.bundleIdentifier() ?? "unknown") success=\(success) error=\(error ?? "none")", category: "Signing")
                 c.resume()
             }, progressHandler: { signProgress in
                 guard let signProgress else {
@@ -587,6 +589,7 @@ class LCAppModel: ObservableObject, Hashable {
                 }
             }, forceSign: force)
         })
+        LCDebugLog.record("sign finished bundle=\(info.bundleIdentifier() ?? "unknown") success=\(signSuccess) error=\(signError ?? "none")", category: "Signing")
         if !signSuccess {
             throw signError?.loc ?? "应用签名失败，未返回错误详情。"
         }
