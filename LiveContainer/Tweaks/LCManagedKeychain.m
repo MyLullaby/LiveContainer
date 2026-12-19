@@ -947,7 +947,12 @@ static OSStatus LCKeychainPerform(NSURL *directory,
         // Keep a diagnostic even when the caller supplies failureReason.  These
         // failures are otherwise very hard to distinguish from an app-side
         // retry, and the value itself is deliberately never logged.
-        if (status != errSecItemNotFound) {
+        // Standard parameter errors are part of the system-compatible API
+        // contract. Do not surface them as LiveContainer faults. Keep logging
+        // for storage, crypto, entitlement, and unexpected internal errors.
+        BOOL isExpectedParameterError = status == errSecParam &&
+            [reason hasPrefix:@"unsupported-option:"];
+        if (status != errSecItemNotFound && !isExpectedParameterError) {
             LCKeychainLogMessage(op, className, status, reason);
             LCDebugLog(@"Keychain", @"reject op=%@ class=%@ status=%d reason=%@ inputKeys=%@ updateKeys=%@",
                        op, className, (int)status, reason ?: @"unknown",
@@ -1036,14 +1041,6 @@ static OSStatus LCKeychainPerform(NSURL *directory,
     for (NSString *key in options) {
         if ([key isEqual:KC(kSecClass)] || [key isEqual:KC(kSecAttrAccessControl)]) continue;
         id value = options[key];
-        // Access groups identify an item and cannot be changed by
-        // SecItemUpdate. Apps sometimes reuse their add dictionary here.
-        // Ignore this one field, matching the system behaviour, instead of
-        // rejecting an otherwise valid update.
-        if (operation == LCKeychainUpdate && [key isEqual:KC(kSecAttrAccessGroup)]) {
-            LCDebugLog(@"Keychain", @"ignore immutable update field=agrp class=%@", className);
-            continue;
-        }
         if ([key isEqual:KC(kSecReturnData)] || [key isEqual:KC(kSecReturnAttributes)] ||
             [key isEqual:KC(kSecReturnRef)] || [key isEqual:KC(kSecReturnPersistentRef)]) {
             if (!LCKeychainIsBoolean(value)) {

@@ -1104,9 +1104,9 @@ struct LCWallpaperSettingsView: View {
                     Slider(value: $store.dimOpacity, in: 0...0.6, step: 0.05)
                 }
                 
-                if store.preset != .system {
-                    Toggle("lc.wallpaper.lightText".loc, isOn: $store.useLightText)
-                }
+                // Text color is chosen automatically from the active wallpaper
+                // brightness. The legacy preference remains stored for upgrade
+                // compatibility, but is no longer exposed as a manual switch.
             }
         }
         .navigationTitle("lc.wallpaper.title".loc)
