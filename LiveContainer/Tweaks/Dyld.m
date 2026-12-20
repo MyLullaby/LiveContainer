@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #import "../../litehook/src/litehook.h"
 #import "LCMachOUtils.h"
+#import "LCDebugLog.h"
 #include "mach_excServer.h"
 #import "../utils.h"
 #import "../dyld_bypass_validation.h"
@@ -132,12 +133,25 @@ static void LCPatchGuestImageInMemory(const struct mach_header *header, bool pat
 
     bool cryptidOnFirstPage = canPatchCryptid && cryptidPageStart == 0;
     bool fixupFiletype = patchExecutableFiletype && !appExecutableFileTypeOverwritten;
-    if ((fixupFiletype || cryptidOnFirstPage) && (uint64_t)pageSize <= minExecOffset) {
+    if (fixupFiletype && (uint64_t)pageSize > minExecOffset) {
+        NSLog(@"[LC] skipped appImageMachOHeader patch: minExecOffset=0x%llx pageSize=0x%lx",
+              (unsigned long long)minExecOffset, (unsigned long)pageSize);
+        LCDebugLog(@"Dyld", @"skipped main header patch minExecOffset=0x%llx pageSize=0x%lx",
+                   (unsigned long long)minExecOffset, (unsigned long)pageSize);
+    } else if ((fixupFiletype || cryptidOnFirstPage) && (uint64_t)pageSize <= minExecOffset) {
         kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
         if (kret != KERN_SUCCESS) {
-            if (patchExecutableFiletype) NSLog(@"[LC] failed to change appImageMachOHeader to rw");
+            kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ | PROT_WRITE);
+        }
+        if (kret != KERN_SUCCESS) {
+            if (patchExecutableFiletype) {
+                NSLog(@"[LC] failed to change appImageMachOHeader to rw: %d", kret);
+                LCDebugLog(@"Dyld", @"failed to change main header to rw kret=%d pageSize=0x%lx minExecOffset=0x%llx",
+                           kret, (unsigned long)pageSize, (unsigned long long)minExecOffset);
+            }
         } else {
             if (patchExecutableFiletype) NSLog(@"[LC] changed appImageMachOHeader to rw");
+            bool cryptidPatched = false;
             if (fixupFiletype) {
                 appImageMachOHeader->filetype = MH_EXECUTE;
                 appImageMachOHeader->flags |= MH_PIE;
@@ -146,10 +160,15 @@ static void LCPatchGuestImageInMemory(const struct mach_header *header, bool pat
             if (cryptidOnFirstPage) {
                 *cryptidPtr = 1;
                 canPatchCryptid = false;
+                cryptidPatched = true;
             }
             kern_return_t restoreRet = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ);
             if (restoreRet != KERN_SUCCESS) {
                 NSLog(@"[LC] failed to restore appImageMachOHeader to ro: %d", restoreRet);
+            }
+            if (patchExecutableFiletype) {
+                LCDebugLog(@"Dyld", @"patched main header filetype=%u cryptidPatched=%d restoreRet=%d",
+                           appImageMachOHeader->filetype, cryptidPatched, restoreRet);
             }
         }
     }
@@ -298,10 +317,13 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
     loadedImages[slot] = image;
     rebuildVisibleImages();
     pthread_mutex_unlock(&imageRecordsLock);
-    // Add-image notifications precede the image's initializers, so a guest self-check
-    // reading LC_ENCRYPTION_INFO already sees the App Store cryptid. Leave the main
-    // executable's MH_EXECUTE fixup to LCBootstrap, after dyld finished loading it.
-    if (filterLoadedImages && !hidden && LCIsGuestBundleImagePath(path)) {
+    // Add-image notifications precede embedded framework/dylib initializers, so a
+    // self-check reading LC_ENCRYPTION_INFO already sees the App Store cryptid.
+    // Leave the guest main executable's page-0 patch (MH_EXECUTE + cryptid) to the
+    // single-pass LCPatchGuestMachOHeaderInMemory() path; a prior cryptid-only
+    // VM_PROT_COPY + PROT_READ pass on page 0 breaks the later MH_EXECUTE re-protect
+    // on iOS 27 TXM and leaves the main executable as MH_DYLIB.
+    if (filterLoadedImages && !hidden && !isGuest && LCIsGuestBundleImagePath(path)) {
         LCPatchGuestImageInMemory(header, false);
     }
 }
