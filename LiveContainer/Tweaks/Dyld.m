@@ -147,7 +147,10 @@ static void LCPatchGuestImageInMemory(const struct mach_header *header, bool pat
                 *cryptidPtr = 1;
                 canPatchCryptid = false;
             }
-            builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ);
+            kern_return_t restoreRet = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ);
+            if (restoreRet != KERN_SUCCESS) {
+                NSLog(@"[LC] failed to restore appImageMachOHeader to ro: %d", restoreRet);
+            }
         }
     }
 
@@ -156,7 +159,10 @@ static void LCPatchGuestImageInMemory(const struct mach_header *header, bool pat
         kern_return_t kret = builtin_vm_protect(mach_task_self(), cryptidPageAddr, pageSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
         if (kret == KERN_SUCCESS) {
             *cryptidPtr = 1;
-            builtin_vm_protect(mach_task_self(), cryptidPageAddr, pageSize, false, PROT_READ);
+            kern_return_t restoreRet = builtin_vm_protect(mach_task_self(), cryptidPageAddr, pageSize, false, PROT_READ);
+            if (restoreRet != KERN_SUCCESS) {
+                NSLog(@"[LC] failed to restore cryptid page to ro: %d", restoreRet);
+            }
         }
     }
 
@@ -203,9 +209,16 @@ static void LCSetGuestBundleRootFromExecutablePath(void) {
 }
 
 void LCSetGuestExecutablePath(const char *path) {
+    char *resolved = realpath(path, NULL);
+    if (!resolved) resolved = strdup(path);
+    // The bootstrap calls this again with the same path after add-image notifications
+    // are registered; keep the existing pointers so callbacks cannot see freed memory.
+    if (guestExecutablePath && resolved && !strcmp(guestExecutablePath, resolved)) {
+        free(resolved);
+        return;
+    }
     free((void *)guestExecutablePath);
-    guestExecutablePath = realpath(path, NULL);
-    if (!guestExecutablePath) guestExecutablePath = strdup(path);
+    guestExecutablePath = resolved;
     LCSetGuestBundleRootFromExecutablePath();
 }
 
