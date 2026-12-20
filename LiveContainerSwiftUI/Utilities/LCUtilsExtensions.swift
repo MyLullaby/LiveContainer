@@ -845,6 +845,9 @@ extension LCUtils {
     }
     
     public static func authenticateUser() async throws -> Bool {
+        if LCUtils.appGroupUserDefault.object(forKey: "LCRequireAuthenticationToShowHiddenApps") as? Bool == false {
+            return true
+        }
         if DataManager.shared.model.isHiddenAppUnlocked {
             return true
         }

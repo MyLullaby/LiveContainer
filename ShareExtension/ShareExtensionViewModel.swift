@@ -377,7 +377,8 @@ final class ShareExtensionViewModel: ObservableObject {
         defer { isLaunching = false }
 
         do {
-            if app.isLocked || app.isHidden {
+            let authenticationEnabled = sharedDefaults?.object(forKey: "LCRequireAuthenticationToShowHiddenApps") as? Bool ?? true
+            if authenticationEnabled && (app.isLocked || app.isHidden) {
                 guard try await Self.authenticateUser() else {
                     return
                 }
