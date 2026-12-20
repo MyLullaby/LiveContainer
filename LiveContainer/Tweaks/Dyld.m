@@ -63,41 +63,11 @@ static char *guestBundleRoot;
 static bool filterLoadedImages;
 static os_unfair_lock sGuestHeaderPatchLock = OS_UNFAIR_LOCK_INIT;
 
-// Each loaded image is patched at most once, by its header address.
-static const struct mach_header **patchedCryptidHeaders;
-static uint32_t patchedCryptidHeaderCount;
-
-static bool LCIsHeaderCryptidPatched(const struct mach_header *header) {
-    for (uint32_t i = 0; i < patchedCryptidHeaderCount; i++) {
-        if (patchedCryptidHeaders[i] == header) return true;
-    }
-    return false;
-}
-
-static void LCMarkHeaderCryptidPatched(const struct mach_header *header) {
-    const struct mach_header **updated = realloc(patchedCryptidHeaders,
-        (patchedCryptidHeaderCount + 1) * sizeof(*patchedCryptidHeaders));
-    if (!updated) abort();
-    updated[patchedCryptidHeaderCount++] = header;
-    patchedCryptidHeaders = updated;
-}
-
-static void LCForgetHeaderCryptidPatch(const struct mach_header *header) {
-    os_unfair_lock_lock(&sGuestHeaderPatchLock);
-    for (uint32_t i = 0; i < patchedCryptidHeaderCount; i++) {
-        if (patchedCryptidHeaders[i] != header) continue;
-        memmove(patchedCryptidHeaders + i, patchedCryptidHeaders + i + 1,
-            (patchedCryptidHeaderCount - i - 1) * sizeof(*patchedCryptidHeaders));
-        patchedCryptidHeaderCount--;
-        break;
-    }
-    os_unfair_lock_unlock(&sGuestHeaderPatchLock);
-}
-
+// cryptid is only written while it is 0, so re-processing an image is a no-op.
 static void LCPatchGuestImageInMemory(const struct mach_header *header, bool patchExecutableFiletype) {
     os_unfair_lock_lock(&sGuestHeaderPatchLock);
     if (!filterLoadedImages || !header || header->magic != MH_MAGIC_64 ||
-        LCIsHeaderCryptidPatched(header)) {
+        (patchExecutableFiletype && appExecutableFileTypeOverwritten)) {
         os_unfair_lock_unlock(&sGuestHeaderPatchLock);
         return;
     }
@@ -193,7 +163,6 @@ static void LCPatchGuestImageInMemory(const struct mach_header *header, bool pat
     if (patchExecutableFiletype) {
         appExecutableFileTypeOverwritten = true;
     }
-    LCMarkHeaderCryptidPatched(header);
     os_unfair_lock_unlock(&sGuestHeaderPatchLock);
 }
 
@@ -317,9 +286,10 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
     rebuildVisibleImages();
     pthread_mutex_unlock(&imageRecordsLock);
     // Add-image notifications precede the image's initializers, so a guest self-check
-    // reading LC_ENCRYPTION_INFO already sees the App Store cryptid.
+    // reading LC_ENCRYPTION_INFO already sees the App Store cryptid. Leave the main
+    // executable's MH_EXECUTE fixup to LCBootstrap, after dyld finished loading it.
     if (filterLoadedImages && !hidden && LCIsGuestBundleImagePath(path)) {
-        LCPatchGuestImageInMemory(header, isGuest);
+        LCPatchGuestImageInMemory(header, false);
     }
 }
 
@@ -334,8 +304,6 @@ static void guestImageRemoved(const struct mach_header *header, intptr_t slide) 
     if (header == guestMainHeader) { guestMainHeader = NULL; guestImageLoaded = false; }
     rebuildVisibleImages();
     pthread_mutex_unlock(&imageRecordsLock);
-    // A later image may be loaded at the same address; let it be patched again.
-    LCForgetHeaderCryptidPatch(header);
 }
 
 static LCLoadedImage visibleImageAtIndex(uint32_t index) {
