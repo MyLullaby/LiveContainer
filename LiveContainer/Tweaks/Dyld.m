@@ -59,18 +59,50 @@ static void ensureBreakpointExceptionHandler(void) {
 }
 
 static const struct mach_header *guestMainHeader;
+static char *guestBundleRoot;
 static bool filterLoadedImages;
 static os_unfair_lock sGuestHeaderPatchLock = OS_UNFAIR_LOCK_INIT;
 
-void LCPatchGuestMachOHeaderInMemory(void) {
+// Each loaded image is patched at most once, by its header address.
+static const struct mach_header **patchedCryptidHeaders;
+static uint32_t patchedCryptidHeaderCount;
+
+static bool LCIsHeaderCryptidPatched(const struct mach_header *header) {
+    for (uint32_t i = 0; i < patchedCryptidHeaderCount; i++) {
+        if (patchedCryptidHeaders[i] == header) return true;
+    }
+    return false;
+}
+
+static void LCMarkHeaderCryptidPatched(const struct mach_header *header) {
+    const struct mach_header **updated = realloc(patchedCryptidHeaders,
+        (patchedCryptidHeaderCount + 1) * sizeof(*patchedCryptidHeaders));
+    if (!updated) abort();
+    updated[patchedCryptidHeaderCount++] = header;
+    patchedCryptidHeaders = updated;
+}
+
+static void LCForgetHeaderCryptidPatch(const struct mach_header *header) {
     os_unfair_lock_lock(&sGuestHeaderPatchLock);
-    if (!filterLoadedImages || appExecutableFileTypeOverwritten || !guestMainHeader ||
-        guestMainHeader->magic != MH_MAGIC_64) {
+    for (uint32_t i = 0; i < patchedCryptidHeaderCount; i++) {
+        if (patchedCryptidHeaders[i] != header) continue;
+        memmove(patchedCryptidHeaders + i, patchedCryptidHeaders + i + 1,
+            (patchedCryptidHeaderCount - i - 1) * sizeof(*patchedCryptidHeaders));
+        patchedCryptidHeaderCount--;
+        break;
+    }
+    os_unfair_lock_unlock(&sGuestHeaderPatchLock);
+}
+
+static void LCPatchGuestImageInMemory(const struct mach_header *header, bool patchExecutableFiletype) {
+    os_unfair_lock_lock(&sGuestHeaderPatchLock);
+    if (!filterLoadedImages || !header || header->magic != MH_MAGIC_64 ||
+        LCIsHeaderCryptidPatched(header)) {
         os_unfair_lock_unlock(&sGuestHeaderPatchLock);
         return;
     }
 
-    struct mach_header_64 *appImageMachOHeader = (struct mach_header_64 *)guestMainHeader;
+    struct mach_header_64 *appImageMachOHeader = (struct mach_header_64 *)header;
     const uint8_t *cmdsStart = (const uint8_t *)(appImageMachOHeader + 1);
     const uint8_t *cmdsEnd = cmdsStart + appImageMachOHeader->sizeofcmds;
     const uint8_t *cursor = cmdsStart;
@@ -128,16 +160,20 @@ void LCPatchGuestMachOHeaderInMemory(void) {
         }
     }
 
-    if ((uint64_t)pageSize <= minExecOffset) {
+    bool cryptidOnFirstPage = canPatchCryptid && cryptidPageStart == 0;
+    bool fixupFiletype = patchExecutableFiletype && !appExecutableFileTypeOverwritten;
+    if ((fixupFiletype || cryptidOnFirstPage) && (uint64_t)pageSize <= minExecOffset) {
         kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, pageSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
         if (kret != KERN_SUCCESS) {
-            NSLog(@"[LC] failed to change appImageMachOHeader to rw");
+            if (patchExecutableFiletype) NSLog(@"[LC] failed to change appImageMachOHeader to rw");
         } else {
-            NSLog(@"[LC] changed appImageMachOHeader to rw");
-            appImageMachOHeader->filetype = MH_EXECUTE;
-            appImageMachOHeader->flags |= MH_PIE;
-            appImageMachOHeader->flags &= ~MH_NO_REEXPORTED_DYLIBS;
-            if (canPatchCryptid && cryptidPageStart == 0) {
+            if (patchExecutableFiletype) NSLog(@"[LC] changed appImageMachOHeader to rw");
+            if (fixupFiletype) {
+                appImageMachOHeader->filetype = MH_EXECUTE;
+                appImageMachOHeader->flags |= MH_PIE;
+                appImageMachOHeader->flags &= ~MH_NO_REEXPORTED_DYLIBS;
+            }
+            if (cryptidOnFirstPage) {
                 *cryptidPtr = 1;
                 canPatchCryptid = false;
             }
@@ -154,8 +190,15 @@ void LCPatchGuestMachOHeaderInMemory(void) {
         }
     }
 
-    appExecutableFileTypeOverwritten = true;
+    if (patchExecutableFiletype) {
+        appExecutableFileTypeOverwritten = true;
+    }
+    LCMarkHeaderCryptidPatched(header);
     os_unfair_lock_unlock(&sGuestHeaderPatchLock);
+}
+
+void LCPatchGuestMachOHeaderInMemory(void) {
+    LCPatchGuestImageInMemory(guestMainHeader, true);
 }
 
 static NSSet<NSString *> *hiddenPluginPaths;
@@ -172,10 +215,35 @@ static bool shouldFilterImageAPIs(const mach_header_u *header) {
     return header != rebinderImage;
 }
 
+static void LCSetGuestBundleRootFromExecutablePath(void) {
+    free(guestBundleRoot);
+    guestBundleRoot = NULL;
+    if (!guestExecutablePath) return;
+    char *copy = strdup(guestExecutablePath);
+    if (!copy) return;
+    const char *dir = imagePathWithoutPrivatePrefix(dirname(copy));
+    size_t length = strlen(dir);
+    char *root = malloc(length + 2);
+    if (root) {
+        memcpy(root, dir, length);
+        root[length] = '/';
+        root[length + 1] = '\0';
+        guestBundleRoot = root;
+    }
+    free(copy);
+}
+
 void LCSetGuestExecutablePath(const char *path) {
     free((void *)guestExecutablePath);
     guestExecutablePath = realpath(path, NULL);
     if (!guestExecutablePath) guestExecutablePath = strdup(path);
+    LCSetGuestBundleRootFromExecutablePath();
+}
+
+// Guest images are the main executable and the frameworks/dylibs embedded in its bundle.
+static bool LCIsGuestBundleImagePath(const char *path) {
+    if (!guestBundleRoot || !path) return false;
+    return !strncmp(path, guestBundleRoot, strlen(guestBundleRoot));
 }
 
 typedef struct {
@@ -248,6 +316,11 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
     loadedImages[slot] = image;
     rebuildVisibleImages();
     pthread_mutex_unlock(&imageRecordsLock);
+    // Add-image notifications precede the image's initializers, so a guest self-check
+    // reading LC_ENCRYPTION_INFO already sees the App Store cryptid.
+    if (filterLoadedImages && !hidden && LCIsGuestBundleImagePath(path)) {
+        LCPatchGuestImageInMemory(header, isGuest);
+    }
 }
 
 static void guestImageRemoved(const struct mach_header *header, intptr_t slide) {
@@ -261,6 +334,8 @@ static void guestImageRemoved(const struct mach_header *header, intptr_t slide) 
     if (header == guestMainHeader) { guestMainHeader = NULL; guestImageLoaded = false; }
     rebuildVisibleImages();
     pthread_mutex_unlock(&imageRecordsLock);
+    // A later image may be loaded at the same address; let it be patched again.
+    LCForgetHeaderCryptidPatch(header);
 }
 
 static LCLoadedImage visibleImageAtIndex(uint32_t index) {
