@@ -139,25 +139,6 @@ static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
     return status == errSecSuccess ? nil : (error ?: securityError(status, @"Could not sign the executable"));
 }
 
-static NSError *signFile(NSURL *url, NSDictionary *parameters) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:
-                        [@".lc-sign-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    NSError *error;
-    if (![fm createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:&error]) return error;
-
-    // Replace the original with a newly signed inode so the kernel discards its cached signature.
-    NSURL *copy = [directory URLByAppendingPathComponent:url.lastPathComponent isDirectory:NO];
-    if ([fm copyItemAtURL:url toURL:copy error:&error]) {
-        error = applySignature(copy, parameters);
-        if (!error && rename(copy.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
-            error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
-        }
-    }
-    [fm removeItemAtURL:directory error:nil];
-    return error;
-}
-
 static BOOL safelyRepairCodeSignature(NSURL *file) {
     __block BOOL repaired = NO;
     NSString *parseError = LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path,
@@ -209,12 +190,13 @@ static NSError *signFileAtomically(NSURL *url, NSDictionary *parameters) {
         return error;
     }
 
-    // Let Apple's code signer rebuild the code signature. The previous custom
-    // LC_CODE_SIGNATURE parser could crash on valid third-party Mach-O files.
-    error = signFile(working, parameters);
+    // Let Apple's code signer rebuild the code signature directly on the isolated
+    // working copy, then rename it into place so the kernel discards its cached signature.
+    // The previous custom LC_CODE_SIGNATURE parser could crash on valid third-party Mach-O files.
+    error = applySignature(working, parameters);
     if (error && safelyRepairCodeSignature(working)) {
         NSLog(@"[LC Sign] retrying after safe code signature repair %@", url.lastPathComponent);
-        error = signFile(working, parameters);
+        error = applySignature(working, parameters);
     }
     if (!error && rename(working.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
         error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];

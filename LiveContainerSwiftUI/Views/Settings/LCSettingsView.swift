@@ -90,14 +90,16 @@ struct LCSettingsView: View {
                 // Keep the App Group diagnostic available in LiveContainer2/3.
                 // Those copies intentionally have multiLCStatus == 2 and do
                 // not show the certificate/JIT-less section below.
-                Section {
-                    NavigationLink {
-                        LCJITLessDiagnoseView()
-                    } label: {
-                        Text("lc.settings.jitlessDiagnose".loc)
+                if sharedModel.multiLCStatus == 2 {
+                    Section {
+                        NavigationLink {
+                            LCJITLessDiagnoseView()
+                        } label: {
+                            Text("lc.settings.jitlessDiagnose".loc)
+                        }
+                    } header: {
+                        Text("lc.settings.jitLess".loc)
                     }
-                } header: {
-                    Text("lc.settings.jitLess".loc)
                 }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
@@ -859,15 +861,28 @@ final class LCWallpaperStore: ObservableObject {
     private var cachedLightTextForLight = false
     private var cachedLightTextForDark = true
 
+    var hasAnyCustomImage: Bool {
+        customLightImage != nil || customDarkImage != nil || customImage != nil
+    }
+
+    func activeCustomImage(darkMode: Bool) -> UIImage? {
+        darkMode
+            ? (customDarkImage ?? customLightImage ?? customImage)
+            : (customLightImage ?? customDarkImage ?? customImage)
+    }
+
     func automaticLightText(darkMode: Bool) -> Bool {
-        if preset == .system { return darkMode }
-        if preset == .dark || preset == .aurora || preset == .sunset || preset == .ocean { return true }
-        return darkMode ? cachedLightTextForDark : cachedLightTextForLight
+        switch preset {
+        case .system: return darkMode
+        case .light: return false
+        case .dark, .aurora, .sunset, .ocean: return true
+        case .custom: return darkMode ? cachedLightTextForDark : cachedLightTextForLight
+        }
     }
 
     private func recalculateTextColorCache() {
-        cachedLightTextForLight = calculateLightText(for: customLightImage ?? customDarkImage)
-        cachedLightTextForDark = calculateLightText(for: customDarkImage ?? customLightImage)
+        cachedLightTextForLight = calculateLightText(for: activeCustomImage(darkMode: false))
+        cachedLightTextForDark = calculateLightText(for: activeCustomImage(darkMode: true))
     }
 
     private func calculateLightText(for image: UIImage?) -> Bool {
@@ -933,6 +948,7 @@ final class LCWallpaperStore: ObservableObject {
         try? FileManager.default.removeItem(at: customLightImageURL)
         try? FileManager.default.removeItem(at: customDarkImageURL)
         customImage = nil; customLightImage = nil; customDarkImage = nil
+        recalculateTextColorCache()
         if preset == .custom {
             preset = .aurora
         }
@@ -1023,7 +1039,7 @@ struct LCWallpaperBackgroundView: View {
                 )
             }
         case .custom:
-            if let image = (colorScheme == .dark ? (store.customDarkImage ?? store.customLightImage) : (store.customLightImage ?? store.customDarkImage)) {
+            if let image = store.activeCustomImage(darkMode: colorScheme == .dark) {
                 GeometryReader { geo in
                     Image(uiImage: image)
                         .resizable()
@@ -1071,7 +1087,7 @@ struct LCWallpaperSettingsView: View {
             
             Section {
                 Picker("lc.wallpaper.preset".loc, selection: $store.preset) {
-                    ForEach(LCWallpaperPreset.allCases.filter { $0 != .custom || store.customLightImage != nil || store.customDarkImage != nil }) { preset in
+                    ForEach(LCWallpaperPreset.allCases.filter { $0 != .custom || store.hasAnyCustomImage }) { preset in
                         Text(preset.displayName).tag(preset)
                     }
                 }
@@ -1086,7 +1102,7 @@ struct LCWallpaperSettingsView: View {
                     Label("设置暗色壁纸", systemImage: "moon.fill")
                 }
                 
-                if store.customLightImage != nil || store.customDarkImage != nil {
+                if store.hasAnyCustomImage {
                     Button(role: .destructive) {
                         store.clearCustomImage()
                     } label: {

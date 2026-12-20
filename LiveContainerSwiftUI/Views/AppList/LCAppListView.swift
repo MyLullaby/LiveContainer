@@ -414,6 +414,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let minColWidth: CGFloat = isRegular ? 104 : 76
             let availableWidth = max(200, geo.size.width - hPadding * 2)
             let dockCapacity = LCAppSortManager.dockCapacity(availableWidth: availableWidth, iconSize: iconSize, regular: isRegular)
+            let _ = sharedAppSortManager.updateDockCapacity(dockCapacity)
             let cols = max(4, Int((availableWidth + colSpacing) / (minColWidth + colSpacing)))
             let topInset: CGFloat = isRegular ? 18 : 12
             let dockReserved: CGFloat = iconSize + 24
@@ -513,7 +514,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             labelFontSize: labelFontSize,
                             cellHeight: cellHeight,
                             isRegular: isRegular,
-                            isDragging: isDragging
+                            isDragging: isDragging,
+                            dockCapacity: dockCapacity
                         )
                     } else {
                         Spacer().frame(height: 16)
@@ -595,6 +597,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 iconSize: iconSize,
                                 isRegular: isRegular,
                                 dockReserved: dockReserved,
+                                dockCapacity: dockCapacity,
                                 allApps: allApps,
                                 pageCapacity: pageCapacity,
                                 totalPages: max(1, layout.pages.count) + 1,
@@ -621,6 +624,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 iconSize: iconSize,
                                 isRegular: isRegular,
                                 dockReserved: dockReserved,
+                                dockCapacity: dockCapacity,
                                 allApps: allApps,
                                 pageCapacity: pageCapacity,
                                 totalPages: max(1, layout.pages.count) + 1,
@@ -673,6 +677,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         iconSize: CGFloat,
         isRegular: Bool,
         dockReserved: CGFloat,
+        dockCapacity: Int,
         allApps: [LCAppModel],
         pageCapacity: Int,
         totalPages: Int,
@@ -696,10 +701,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedAppSortManager.syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
             let dockCount = sharedAppSortManager.dockAppIds.count
             if !sharedAppSortManager.dockAppIds.contains(uid) {
-                if dockCount < LCAppSortManager.maxDockApps {
+                if dockCount < dockCapacity {
                     lastSwapTime = now
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                        sharedAppSortManager.pinToDock(uniqueId: uid)
+                        sharedAppSortManager.pinToDock(uniqueId: uid, maxCount: dockCapacity)
                     }
                 }
             } else if dockCount > 1 && (isFinalDrop || now.timeIntervalSince(lastSwapTime) > 0.12) {
@@ -878,7 +883,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         let inDock = sharedAppSortManager.isInDock(app)
-        let canPin = inDock || sharedAppSortManager.dockAppIds.count < LCAppSortManager.maxDockApps
+        let canPin = inDock || sharedAppSortManager.dockAppIds.count < sharedAppSortManager.currentDockCapacity
         mainActions.append(UIAction(
             title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
             image: UIImage(systemName: inDock ? "pin.slash" : "pin"),
@@ -1039,7 +1044,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         labelFontSize: CGFloat,
         cellHeight: CGFloat,
         isRegular: Bool,
-        isDragging: Bool
+        isDragging: Bool,
+        dockCapacity: Int
     ) -> some View {
         let draggingIsInDock = draggingAppId != nil && dockApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == draggingAppId }
         let borderColor = (usesLightText ? Color.white : Color.primary)
@@ -1067,7 +1073,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
                 .frame(width: iconSize + (isRegular ? 18 : 12))
             }
-            if isDragging && !draggingIsInDock && dockApps.count < LCAppSortManager.maxDockApps {
+            if isDragging && !draggingIsInDock && dockApps.count < dockCapacity {
                 RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
                     .fill(borderColor.opacity(isHoveringDock ? 0.14 : 0.05))
                     .overlay(
@@ -1547,8 +1553,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             throw "lc.appList.infoPlistCannotReadError".loc
         }
 
+        let hasDistinctSharedStorage = LCPath.lcGroupDocPath.standardizedFileURL != LCPath.docPath.standardizedFileURL
+        let defaultIsSharedInstall = (backupManifest?.isShared == true) && hasDistinctSharedStorage
+        let defaultBundleRoot = defaultIsSharedInstall ? LCPath.lcGroupBundlePath : LCPath.bundlePath
         var appRelativePath = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
-        var outputFolder = LCPath.bundlePath.appendingPathComponent(appRelativePath)
+        var outputFolder = defaultBundleRoot.appendingPathComponent(appRelativePath)
         var appToReplace : LCAppModel? = nil
         // Folder exist! show alert for user to choose which bundle to replace
         var sameBundleIdApp = sharedModel.apps.filter { app in
@@ -1560,14 +1569,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             
             // we found a hidden app, we need to authenticate before proceeding
-            // When the global "don't sign encrypted apps" option is enabled,
-            // replacement installs must not trigger the extra authentication
-            // prompt either. This keeps overwrite installs consistent with the
-            // setting used by the signing pipeline.
-            let skipEncryptedAppVerification = LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") ||
-                sameBundleIdApp.contains { $0.uiDontSign }
             let authenticationEnabled = LCUtils.appGroupUserDefault.object(forKey: "LCRequireAuthenticationToShowHiddenApps") as? Bool ?? true
-            if authenticationEnabled && sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked && !skipEncryptedAppVerification {
+            if authenticationEnabled && sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
                 do {
                     if !(try await LCUtils.authenticateUser()) {
                         self.installprogressVisible = false
@@ -1599,19 +1602,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 return
             }
             
-            if let appToReplace = installOptionChosen.appToReplace, appToReplace.uiIsShared {
-                outputFolder = LCPath.lcGroupBundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
+            if let appToReplace = installOptionChosen.appToReplace {
+                let targetRoot = appToReplace.uiIsShared ? LCPath.lcGroupBundlePath : LCPath.bundlePath
+                outputFolder = targetRoot.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
             } else {
-                outputFolder = LCPath.bundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
+                outputFolder = defaultBundleRoot.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
             }
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
-        }
-        // A full backup carries the original app's storage domain. When it is
-        // imported as a new app, keep a shared app in the shared bundle tree so
-        // its containers and managed keychain resolve to the same owner paths.
-        if appToReplace == nil, backupManifest?.isShared == true {
-            outputFolder = LCPath.lcGroupBundlePath.appendingPathComponent(appRelativePath)
         }
         try fm.createDirectory(at: outputFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let installation = outputFolder.deletingLastPathComponent().appendingPathComponent(".LCInstall-\(UUID().uuidString)")
@@ -1629,7 +1627,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 finalNewApp.isHidden = appToReplace.uiIsHidden
                 finalNewApp.isLocked = appToReplace.uiIsLocked
             } else {
-                finalNewApp.isShared = backupManifest.isShared
+                finalNewApp.isShared = defaultIsSharedInstall
             }
             LCUtils.applyGuestBackupAppSettings(from: backupManifest, to: finalNewApp)
         } else {

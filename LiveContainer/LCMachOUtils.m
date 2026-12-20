@@ -412,7 +412,11 @@ NSString *LCParseMachO(const char *path, bool readOnly, LCParseMachOCallback cal
         for (int i = 0; i < OSSwapInt32(header->nfat_arch); i++) {
             int cputype = OSSwapInt32(arch->cputype);
             if (cputype == CPU_TYPE_ARM64 || cputype == CPU_TYPE_ARM) {
-                callback(path, (struct mach_header_64 *)(map + OSSwapInt32(arch->offset)), fd, map, arch->size);
+                uint32_t offset = OSSwapInt32(arch->offset);
+                uint32_t size = OSSwapInt32(arch->size);
+                if ((uint64_t)offset <= (uint64_t)s.st_size && (uint64_t)size <= (uint64_t)s.st_size - offset) {
+                    callback(path, (struct mach_header_64 *)(map + offset), fd, map, size);
+                }
             }
             arch = (struct fat_arch *)((void *)arch + sizeof(struct fat_arch));
         }

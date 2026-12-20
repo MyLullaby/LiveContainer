@@ -60,10 +60,17 @@ enum AppSortType: String, CaseIterable {
 class LCAppSortManager: ObservableObject {
     static let maxDockApps = 64
 
+    // Non-@Published so SwiftUI body can sync the measured capacity without re-entrancy.
+    private(set) var currentDockCapacity: Int = 4
+
+    func updateDockCapacity(_ capacity: Int) {
+        currentDockCapacity = max(1, min(Self.maxDockApps, capacity))
+    }
+
     static func dockCapacity(availableWidth: CGFloat, iconSize: CGFloat, regular: Bool) -> Int {
-        let spacing: CGFloat = regular ? 12 : 8
+        let spacing: CGFloat = regular ? 28 : 16
         let cellWidth = iconSize + (regular ? 18 : 12)
-        return max(1, Int((availableWidth + spacing) / (cellWidth + spacing)))
+        return max(1, min(maxDockApps, Int((availableWidth + spacing) / (cellWidth + spacing))))
     }
     
     static var shared: LCAppSortManager = LCAppSortManager()
@@ -162,17 +169,17 @@ class LCAppSortManager: ObservableObject {
     }
     
     @discardableResult
-    func pinToDock(_ app: LCAppModel, at index: Int? = nil) -> Bool {
+    func pinToDock(_ app: LCAppModel, at index: Int? = nil, maxCount: Int? = nil) -> Bool {
         guard let uid = getUniqueIdentifier(for: app) else { return false }
-        return pinToDock(uniqueId: uid, at: index)
+        return pinToDock(uniqueId: uid, at: index, maxCount: maxCount)
     }
     
     @discardableResult
-    func pinToDock(uniqueId uid: String, at index: Int? = nil) -> Bool {
+    func pinToDock(uniqueId uid: String, at index: Int? = nil, maxCount: Int? = nil) -> Bool {
         var updated = dockAppIds
         if let existingIdx = updated.firstIndex(of: uid) {
             updated.remove(at: existingIdx)
-        } else if updated.count >= Self.maxDockApps {
+        } else if updated.count >= (maxCount ?? currentDockCapacity) {
             return false
         }
         if let index, index >= 0, index <= updated.count {
@@ -224,7 +231,7 @@ class LCAppSortManager: ObservableObject {
         var seen = Set<String>()
         var dock: [LCAppModel] = []
         for uid in dockAppIds {
-            if let app = appById[uid], seen.insert(uid).inserted, dock.count < dockCapacity {
+            if dock.count < dockCapacity, let app = appById[uid], seen.insert(uid).inserted {
                 dock.append(app)
             }
         }
