@@ -91,10 +91,19 @@ extension LCUtils {
         let fm = FileManager.default
         let resolvedSourceRoot = sourceDir.resolvingSymlinksInPath()
         let rootPrefix = resolvedSourceRoot.path.hasSuffix("/") ? resolvedSourceRoot.path : resolvedSourceRoot.path + "/"
+        // FileManager.enumerator(at:) returns /private/var/... paths while
+        // URL.resolvingSymlinksInPath() strips /private, so match against realpath too.
+        let realSourceRootPath = resolvedSourceRoot.withUnsafeFileSystemRepresentation { ptr -> String in
+            guard let ptr, let resolved = realpath(ptr, nil) else { return resolvedSourceRoot.path }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        let realRootPrefix = realSourceRootPath.hasSuffix("/") ? realSourceRootPath : realSourceRootPath + "/"
+        let enumerationRoot = URL(fileURLWithPath: realSourceRootPath, isDirectory: true)
         try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
         guard let enumerator = fm.enumerator(
-            at: resolvedSourceRoot,
+            at: enumerationRoot,
             includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
             options: []
         ) else {
@@ -104,8 +113,14 @@ extension LCUtils {
         for case let itemURL as URL in enumerator {
             let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             let itemPath = itemURL.path
-            guard itemPath.hasPrefix(rootPrefix) else { continue }
-            let relativePath = String(itemPath.dropFirst(rootPrefix.count))
+            let relativePath: String
+            if itemPath.hasPrefix(realRootPrefix) {
+                relativePath = String(itemPath.dropFirst(realRootPrefix.count))
+            } else if itemPath.hasPrefix(rootPrefix) {
+                relativePath = String(itemPath.dropFirst(rootPrefix.count))
+            } else {
+                continue
+            }
             guard !relativePath.isEmpty else { continue }
             if skipTransientKeychainFiles, values.isRegularFile == true {
                 let name = itemURL.lastPathComponent
@@ -126,7 +141,6 @@ extension LCUtils {
                     try? fm.removeItem(at: targetURL)
                     try fm.createSymbolicLink(atPath: targetURL.path, withDestinationPath: rawDest)
                 }
-                enumerator.skipDescendants()
             } else if values.isDirectory == true {
                 try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
             } else if values.isRegularFile == true {
