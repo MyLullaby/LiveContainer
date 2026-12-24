@@ -561,14 +561,36 @@ final class ShareExtensionViewModel: ObservableObject {
         }
     }
 
+    private var hostScheme: String? {
+        let appBundleURL = Bundle.main.bundleURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        guard let info = NSDictionary(contentsOf: appBundleURL.appendingPathComponent("Info.plist")) as? [String: Any],
+              let urlTypes = info["CFBundleURLTypes"] as? [[String: Any]],
+              let schemes = urlTypes.first?["CFBundleURLSchemes"] as? [String],
+              let scheme = schemes.first?.lowercased() else {
+            return nil
+        }
+        return scheme
+    }
+
     private func hostForNewGuest() -> String {
+        let ownScheme = hostScheme
         let installed = (LCSharedUtils.lcUrlSchemes() ?? []).filter { scheme in
-            scheme == "livecontainer" ||
+            scheme == ownScheme ||
                 LCShareExtensionLauncher.canOpenURL(fromShareExtension: URL(string: "\(scheme)://")!)
         }
-        return installed.first {
+        let free = installed.filter {
             !LCSharedUtils.isLCScheme(inUse: $0) && !LCSharedUtils.isLCScheme(inUse: $0 + ".liveprocess")
-        } ?? installed.first { LCSharedUtils.isLCScheme(inUse: $0 + ".standalone") } ?? installed.first ?? "livecontainer"
+        }
+        if let ownScheme, free.contains(ownScheme) {
+            return ownScheme
+        }
+        return free.first
+            ?? installed.first { LCSharedUtils.isLCScheme(inUse: $0 + ".standalone") }
+            ?? installed.first
+            ?? ownScheme
+            ?? "livecontainer"
     }
     
     static func resolvePrivateDocURL(sharedDefaults: UserDefaults?) -> URL? {

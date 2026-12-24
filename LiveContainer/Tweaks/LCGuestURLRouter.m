@@ -562,10 +562,13 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
 }
 @end
 
+__attribute__((visibility("default"))) BOOL LCGuestURLRouterHooksActive = NO;
+
 void LCGuestURLRouterInit(void) {
     if (!NSUserDefaults.lcGuestAppId || NSUserDefaults.isSideStore) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        LCGuestURLRouterHooksActive = YES;
         if ([LCDebugLog isEnabled]) {
             LCDebugLog(@"GuestURL", @"startup guest-url-r5 build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
             LCDebugLog(@"GuestURL", @"own schemes=%@", LCSchemes(NSBundle.mainBundle.infoDictionary));

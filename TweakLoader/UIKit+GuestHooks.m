@@ -4,6 +4,7 @@
 #import "../LiveContainer/utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
+#import <dlfcn.h>
 
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
@@ -371,10 +372,15 @@ static NSString* LCDecodedURLStringFromControlURL(NSURL *url) {
     return [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
 }
 
-static void resolveLaunchExtensionFileBookmark(void) {
+static NSString *resolveLaunchExtensionFileBookmark(void) {
+    BOOL *routerActive = dlsym(RTLD_DEFAULT, "LCGuestURLRouterHooksActive");
+    if (routerActive && *routerActive) {
+        // LCGuestURLRouter consumes the bookmark with security-scoped access first.
+        return nil;
+    }
     NSData* bookmarkData = [NSUserDefaults.lcSharedDefaults dataForKey:@"LCLaunchExtensionFileBookmark"];
     if(!bookmarkData) {
-        return;
+        return nil;
     }
     BOOL isStale = NO;
     NSError* error = nil;
@@ -383,11 +389,19 @@ static void resolveLaunchExtensionFileBookmark(void) {
                                              relativeToURL:nil
                                        bookmarkDataIsStale:&isStale
                                                      error:&error];
-    if(!resolvedURL) {
+    NSString *resolvedURLString = nil;
+    if(!resolvedURL || ![resolvedURL startAccessingSecurityScopedResource]) {
         NSLog(@"[LC] Failed to resolve shared file bookmark: %@", error.localizedDescription);
+    } else {
+        static NSMutableArray<NSURL *> *scopedURLs;
+        if (!scopedURLs) {
+            scopedURLs = [NSMutableArray array];
+        }
+        [scopedURLs addObject:resolvedURL];
+        resolvedURLString = resolvedURL.absoluteString;
     }
     [NSUserDefaults.lcSharedDefaults removeObjectForKey:@"LCLaunchExtensionFileBookmark"];
-    
+    return resolvedURLString;
 }
 
 static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modifiedURLStr) {
@@ -452,8 +466,8 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
             (NSUserDefaults.isSideStore && [bundleName isEqualToString:@"builtinSideStore"])) {
             if(openUrl) {
                 if([openUrl hasPrefix:@"file:"]) {
-                    resolveLaunchExtensionFileBookmark();
-                    *modifiedURLStr = openUrl;
+                    NSString *resolvedURLString = resolveLaunchExtensionFileBookmark();
+                    *modifiedURLStr = resolvedURLString ?: openUrl;
                     return LCControlAppURLHandlingReplaceURL;
                 } else {
                     openUniversalLink(openUrl);
@@ -578,7 +592,11 @@ static NSURL *LCURLFromPayload(id value) {
         if(!decodedUrlStr) break;
         NSURL* decodedUrl = [NSURL URLWithString:decodedUrlStr];
         if(decodedUrl.isFileURL) {
-            resolveLaunchExtensionFileBookmark();
+            NSString *resolvedURLString = resolveLaunchExtensionFileBookmark();
+            if (resolvedURLString) {
+                decodedUrlStr = resolvedURLString;
+                decodedUrl = [NSURL URLWithString:decodedUrlStr];
+            }
         }
         
         NSMutableDictionary* newDict = [context.payload mutableCopy];

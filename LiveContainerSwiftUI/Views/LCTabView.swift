@@ -298,11 +298,11 @@ struct LCTabView: View {
     }
     
     func checkAndSaveBundleId() {
-        if DataManager.shared.model.multiLCStatus == 2 {
-            let scheme = UserDefaults.lcAppUrlScheme() ?? ""
+        let scheme = UserDefaults.lcAppUrlScheme() ?? ""
+        if !scheme.isEmpty {
             LCUtils.appGroupUserDefault.set(Bundle.main.bundleIdentifier, forKey: "LCBundleID.\(scheme)")
         }
-        
+
         if UserDefaults.standard.bool(forKey: "LCBundleIdChecked") {
             return
         }
