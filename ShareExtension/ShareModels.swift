@@ -30,13 +30,13 @@ final class SharePayload: ObservableObject {
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 let item = try await provider.loadItem(forTypeIdentifier: UTType.url.identifier)
                 if let url = item as? URL {
-                    return url.isFileURL ? .file(url) : .url(url)
+                    return try payloadKind(for: url)
                 }
                 if let data = item as? Data, let string = String(data: data, encoding: .utf8), let url = URL(string: string) {
-                    return url.isFileURL ? .file(url) : .url(url)
+                    return try payloadKind(for: url)
                 }
                 if let string = item as? String, let url = URL(string: string) {
-                    return url.isFileURL ? .file(url) : .url(url)
+                    return try payloadKind(for: url)
                 }
             }
         }
@@ -52,18 +52,37 @@ final class SharePayload: ObservableObject {
                         return
                     }
                     do {
-                        let fm = FileManager.default
-                        let folder = fm.temporaryDirectory.appendingPathComponent("LCShare-\(UUID().uuidString)")
-                        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                        let copy = folder.appendingPathComponent(url.lastPathComponent)
-                        try fm.copyItem(at: url, to: copy)
-                        continuation.resume(returning: copy)
+                        continuation.resume(returning: try Self.copyToSharedInbox(url))
                     } catch { continuation.resume(throwing: error) }
                 }
             }
             return .file(url)
         }
         return .empty
+    }
+
+    private static func payloadKind(for url: URL) throws -> SharePayload.Kind {
+        url.isFileURL ? .file(try copyToSharedInbox(url)) : .url(url)
+    }
+
+    private static func copyToSharedInbox(_ sourceURL: URL) throws -> URL {
+        guard let root = LCSharedUtils.appGroupPath() else {
+            throw ShareExtensionError("无法访问共享目录。")
+        }
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Library/Caches/LCSharedFileInbox/\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = sourceURL.lastPathComponent.isEmpty ? "SharedFile" : sourceURL.lastPathComponent
+        let destination = folder.appendingPathComponent(name)
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+        do {
+            try fm.copyItem(at: sourceURL, to: destination)
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
+        return destination
     }
 }
 

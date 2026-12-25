@@ -500,7 +500,7 @@ final class ShareExtensionViewModel: ObservableObject {
         case .url(let url):
             return url.absoluteString
         case .file(let fileURL):
-            try storeBookmark(for: fileURL)
+            sharedDefaults?.removeObject(forKey: "LCLaunchExtensionFileBookmark")
             return fileURL.absoluteString
         case .empty:
             return nil
@@ -530,22 +530,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
         try openInLibrary(launchURL, scheme: "livecontainer")
         (context ?? currentContext)?.completeRequest(returningItems: nil, completionHandler: nil)
-    }
-
-    private func storeBookmark(for fileURL: URL) throws {
-        let accessed = fileURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                fileURL.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let bookmark = try fileURL.bookmarkData(
-            options: URL.BookmarkCreationOptions(rawValue: 1 << 11),
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
-        sharedDefaults?.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
     }
 
     private func openInLibrary(_ url: URL, scheme: String) throws {
