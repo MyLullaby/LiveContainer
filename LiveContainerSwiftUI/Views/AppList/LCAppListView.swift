@@ -302,6 +302,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     isViewAppeared = true
                 }
                 receivePendingShare()
+                handleAppRequest()
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
@@ -309,14 +310,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
+        .onChange(of: sharedModel.appRequest) { _ in
+            handleAppRequest()
+        }
         .onForeground {
             receivePendingPlugin()
             receivePendingShare()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
-            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
-                Task { await installFromUrl(urlStr: installUrl.absoluteString) }
-            }
         }
         .sheet(isPresented: $springBoardWallpaperSheet) {
             NavigationView {
@@ -2240,6 +2239,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     func copyError() {
         UIPasteboard.general.string = errorInfo
+    }
+
+    private func handleAppRequest() {
+        guard let request = sharedModel.appRequest else { return }
+        sharedModel.appRequest = nil
+        switch request {
+        case .open(let url):
+            handleURL(url: url)
+        case .install(let url):
+            Task { await installFromUrl(urlStr: url.absoluteString) }
+        }
     }
     
     func handleURL(url : URL, fromShare: Bool = false) {

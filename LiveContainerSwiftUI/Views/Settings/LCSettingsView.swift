@@ -66,7 +66,7 @@ struct LCSettingsView: View {
     
     @State var store : Store = .Unknown
     
-    @AppStorage("LCLoadTweaksToSelf") var injectToLCItelf = false
+    @AppStorage("LCLoadTweaksToSelfv2") var injectToLCItelf = false
     @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
     @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
@@ -223,9 +223,18 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.selected32BitEmulator".loc)
                     }
+
+                    if sharedModel.multiLCStatus == 0 {
+                        NavigationLink("lc.addOns.title".loc) {
+                            LCAddOnsView()
+                        }
+                    }
                 }
                 
                 Section{
+                    NavigationLink("lc.addOns.tabs".loc) {
+                        LCTabManagementView()
+                    }
                     Toggle(isOn: $springBoardMode) {
                         Text("lc.settings.springBoardMode".loc)
                     }
@@ -561,15 +570,15 @@ struct LCSettingsView: View {
         .onAppear() {
             iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
             if !isViewAppeared {
-                guard sharedModel.selectedTab == "settings", let link = sharedModel.deepLink else { return }
-                sharedModel.deepLink = nil
+                guard sharedModel.selectedTab == "settings", let link = sharedModel.settingsDeepLink else { return }
+                sharedModel.settingsDeepLink = nil
                 handleURL(url: link)
                 isViewAppeared = true
             }
         }
-        .onChange(of: sharedModel.deepLink) { link in
+        .onChange(of: sharedModel.settingsDeepLink) { link in
             guard sharedModel.selectedTab == "settings", let link else { return }
-            sharedModel.deepLink = nil
+            sharedModel.settingsDeepLink = nil
             handleURL(url: link)
         }
     }

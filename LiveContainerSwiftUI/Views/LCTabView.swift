@@ -9,6 +9,7 @@ import Foundation
 import SwiftUI
 
 struct LCTabView: View {
+    @State private var showHiddenAppsPage = false
     @State var errorShow = false
     @State var crashReportShow = false
     @State var errorInfo = ""
@@ -60,37 +61,12 @@ struct LCTabView: View {
                     }
             } else {
                 TabView(selection: $sharedModel.selectedTab) {
-                    ForEach(LCUITweakHelper.tabBarItems(), id: \.tag) { item in
-                        LCTabBarItemView(item: item, controllers: addOnControllers)
-                            .ignoresSafeArea(.container)
+                    ForEach(sharedModel.visibleTabs) { tab in
+                        tabContent(tab)
                             .tabItem {
-                                Label(item.tabBarText, systemImage: item.tabBarSystemImage)
+                                Label(tab.title, systemImage: tab.systemImage)
                             }
-                            .tag(item.tag)
-                    }
-
-                    LCAppListView()
-                        .tabItem {
-                            Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
-                        }
-                        .tag("apps")
-                    if sharedModel.showsTweaksTab && showTweaksTab {
-                        LCTweaksView()
-                            .tabItem{
-                                Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
-                            }
-                            .tag("tweaks")
-                    }
-                    
-                    LCSettingsView()
-                        .tabItem {
-                            Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
-                        }
-                        .tag("settings")
-                }
-                .onChange(of: showTweaksTab) { newValue in
-                    if !newValue && sharedModel.selectedTab == "tweaks" {
-                        sharedModel.selectedTab = "apps"
+                            .tag(tab.id)
                     }
                 }
             }
@@ -103,6 +79,11 @@ struct LCTabView: View {
         }
         .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)
+        .sheet(isPresented: $showHiddenAppsPage) {
+            LCAppListView()
+                .downloadAlert(helper: downloadHelper)
+                .environmentObject(downloadHelper)
+        }
         .alert("lc.common.error".loc, isPresented: $errorShow){
             Button("lc.common.ok".loc, action: {
             })
@@ -161,6 +142,11 @@ struct LCTabView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { notification in
+            if let info = notification.object as? [String: Any], let url = info["url"] as? URL {
+                openAppsPage(.install(url))
+            }
+        }
         .onOpenURL { url in
             NSLog("[LC][RTL] onOpenURL fired: %@", url.absoluteString)
             dispatchURL(url: url)
@@ -177,6 +163,23 @@ struct LCTabView: View {
                 }
             @unknown default:
                 break
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(_ tab: LCTab) -> some View {
+        switch tab.id {
+        case "apps":
+            LCAppListView()
+        case "tweaks":
+            LCTweaksView()
+        case "settings":
+            LCSettingsView()
+        default:
+            if let item = tab.addOnItem {
+                LCTabBarItemView(item: item, controllers: addOnControllers)
+                    .ignoresSafeArea(.container)
             }
         }
     }
@@ -216,11 +219,11 @@ struct LCTabView: View {
         }
         repeat {
             if url.isFileURL {
-                sharedModel.selectedTab = "apps"
+                openAppsPage(.open(url))
                 break
             }
             if url.scheme?.lowercased() == "sidestore" {
-                sharedModel.selectedTab = "apps"
+                openAppsPage(.open(url))
                 break
             }
             
@@ -230,9 +233,10 @@ struct LCTabView: View {
             
             switch host {
             case "livecontainer-launch", "guest-route", "install", "import-plugin", "open-web-page", "open-url":
-                sharedModel.selectedTab = "apps"
+                openAppsPage(.open(url))
             case "certificate":
                 sharedModel.selectedTab = "settings"
+                sharedModel.settingsDeepLink = url
             case "source":
                 sharedModel.selectedTab = "sources"
             default:
@@ -242,6 +246,15 @@ struct LCTabView: View {
         } while(false)
 
         sharedModel.deepLink = url
+    }
+
+    private func openAppsPage(_ request: SharedModel.AppRequest) {
+        sharedModel.appRequest = request
+        if sharedModel.tabLayout.isVisible("apps") {
+            sharedModel.selectedTab = "apps"
+        } else {
+            showHiddenAppsPage = true
+        }
     }
     
     func closeDuplicatedWindow() {
