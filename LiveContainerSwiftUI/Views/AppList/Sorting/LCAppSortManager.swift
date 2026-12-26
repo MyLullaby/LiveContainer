@@ -86,25 +86,32 @@ class LCAppSortManager: ObservableObject {
 
     @Published var customSortOrder: [String] {
         didSet {
-            LCUtils.appGroupUserDefault.set(customSortOrder, forKey: "LCCustomSortOrder")
+            if !isSyncingFromDefaults {
+                LCUtils.appGroupUserDefault.set(customSortOrder, forKey: "LCCustomSortOrder")
+            }
         }
     }
     
     @Published var dockAppIds: [String] {
         didSet {
-            LCUtils.appGroupUserDefault.set(dockAppIds, forKey: "LCSpringBoardDockApps")
+            if !isSyncingFromDefaults {
+                LCUtils.appGroupUserDefault.set(dockAppIds, forKey: "LCSpringBoardDockApps")
+            }
         }
     }
     
     @Published var springBoardPages: [[String]] {
         didSet {
-            LCUtils.appGroupUserDefault.set(springBoardPages, forKey: "LCSpringBoardPages")
+            if !isSyncingFromDefaults {
+                LCUtils.appGroupUserDefault.set(springBoardPages, forKey: "LCSpringBoardPages")
+            }
         }
     }
     
     @Published var sortedApps : [LCAppModel] = []
     @Published var sortedHiddenApps : [LCAppModel] = []
     
+    private var isSyncingFromDefaults = false
     private var cancellables = Set<AnyCancellable>()
     // MARK: - Initialization
     
@@ -147,6 +154,23 @@ class LCAppSortManager: ObservableObject {
     }
     
     // MARK: - Internal Logic
+    
+    func reloadFromDefaults() {
+        let savedCustomSortOrder = LCUtils.appGroupUserDefault.array(forKey: "LCCustomSortOrder") as? [String] ?? []
+        let savedDockAppIds = LCUtils.appGroupUserDefault.array(forKey: "LCSpringBoardDockApps") as? [String] ?? []
+        let savedSpringBoardPages = LCUtils.appGroupUserDefault.array(forKey: "LCSpringBoardPages") as? [[String]] ?? []
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        if customSortOrder != savedCustomSortOrder {
+            customSortOrder = savedCustomSortOrder
+        }
+        if dockAppIds != savedDockAppIds {
+            dockAppIds = savedDockAppIds
+        }
+        if springBoardPages != savedSpringBoardPages {
+            springBoardPages = savedSpringBoardPages
+        }
+    }
     
     func getUniqueIdentifier(for app: LCAppModel) -> String? {
         guard let bundleId = app.appInfo.bundleIdentifier(),

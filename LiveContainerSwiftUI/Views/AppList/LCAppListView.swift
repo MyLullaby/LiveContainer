@@ -88,6 +88,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
+    private static let springBoardRefreshTriggerOffset: CGFloat = 64
+    private static let springBoardRefreshingOffset: CGFloat = 52
     @ObservedObject private var wallpaperStore = LCWallpaperStore.shared
     @State private var springBoardPage = 0
     @State private var draggingAppId: String? = nil
@@ -103,6 +105,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var springBoardDeleteDataApp: LCAppModel? = nil
     @State private var springBoardWallpaperSheet = false
     @State private var springBoardNavItem: LCSpringBoardNavItem? = nil
+    @State private var springBoardPullOffset: CGFloat = 0
+    @State private var isSpringBoardRefreshing = false
+    @State private var isSpringBoardContextMenuActive = false
     
     @State private var isViewAppeared = false
 
@@ -479,6 +484,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 }
                                 .padding(.horizontal, hPadding)
                                 .padding(.top, 8)
+                                .offset(y: springBoardPullOffset)
                                 .animation(.spring(response: 0.26, dampingFraction: 0.84), value: sharedAppSortManager.springBoardPages)
                             }
                             .tag(pageIndex)
@@ -520,6 +526,34 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     } else {
                         Spacer().frame(height: 16)
                     }
+                }
+                
+                // Pull-to-refresh indicator
+                if springBoardPullOffset > 1 || isSpringBoardRefreshing {
+                    let effectiveOffset = isSpringBoardRefreshing ? Self.springBoardRefreshingOffset : springBoardPullOffset
+                    let progress = min(1, max(0, springBoardPullOffset / Self.springBoardRefreshTriggerOffset))
+                    let ready = springBoardPullOffset >= Self.springBoardRefreshTriggerOffset
+                    ZStack {
+                        if isSpringBoardRefreshing {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .scaleEffect(0.88)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary.opacity(ready ? 1.0 : 0.72))
+                                .rotationEffect(.degrees(Double(progress) * 270))
+                                .scaleEffect(ready ? 1.08 : (0.78 + 0.22 * progress))
+                                .animation(.easeOut(duration: 0.14), value: ready)
+                        }
+                    }
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .opacity(isSpringBoardRefreshing ? 1.0 : Double(min(1, progress * 1.45)))
+                    .offset(y: topInset + (effectiveOffset - 38) / 2)
+                    .allowsHitTesting(false)
+                    .zIndex(45)
                 }
                 
                 // Sleek frosted glass install banner (replaces bare white progress line)
@@ -643,6 +677,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             }
                             await openWebView(urlString: urlToOpen)
                         }
+                    },
+                    pullRefreshTriggerOffset: Self.springBoardRefreshTriggerOffset,
+                    canPullToRefresh: {
+                        !installprogressVisible &&
+                        draggingAppId == nil &&
+                        launchingAppId == nil &&
+                        !isSpringBoardContextMenuActive &&
+                        !isSpringBoardRefreshing
+                    },
+                    onPullRefreshChanged: { offset in
+                        springBoardPullOffset = offset
+                    },
+                    onPullRefreshEnded: { shouldTrigger in
+                        handleSpringBoardPullRefreshEnded(shouldTrigger: shouldTrigger)
                     }
                 )
                 .allowsHitTesting(false)
@@ -661,6 +709,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if !didAppear {
                 onAppear()
             }
+        }
+        .onDisappear {
+            springBoardPullOffset = 0
+            isSpringBoardContextMenuActive = false
         }
     }
     
@@ -799,6 +851,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    private func handleSpringBoardPullRefreshEnded(shouldTrigger: Bool) {
+        guard shouldTrigger, !isSpringBoardRefreshing, !installprogressVisible else {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                springBoardPullOffset = 0
+            }
+            return
+        }
+        isSpringBoardRefreshing = true
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            springBoardPullOffset = Self.springBoardRefreshingOffset
+        }
+        Task { @MainActor in
+            let start = Date()
+            await Task.yield()
+            refreshApps()
+            let elapsed = Date().timeIntervalSince(start)
+            let minimumDisplayDuration: TimeInterval = 0.35
+            if elapsed < minimumDisplayDuration {
+                try? await Task.sleep(nanoseconds: UInt64((minimumDisplayDuration - elapsed) * 1_000_000_000))
+            }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                isSpringBoardRefreshing = false
+                springBoardPullOffset = 0
+            }
+        }
+    }
+    
     @ViewBuilder
     private func springBoardAppCell(
         app: LCAppModel,
@@ -830,6 +909,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             },
             onDragEnded: {
                 handleSpringBoardDragEnded()
+            },
+            onContextMenuChanged: { active in
+                isSpringBoardContextMenuActive = active
             }
         )
         .opacity(isDraggingThis ? 0.0 : 1.0)
@@ -1409,6 +1491,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         guard !installprogressVisible else { return }
         do {
             try sharedModel.reloadApps()
+            sharedAppSortManager.reloadFromDefaults()
             onAppear()
         } catch {
             errorInfo = error.localizedDescription
@@ -2333,6 +2416,7 @@ private struct LCSpringBoardIconContent: View {
     let onTap: () -> Void
     let onDragBegan: (String) -> Void
     let onDragEnded: () -> Void
+    let onContextMenuChanged: (Bool) -> Void
     
     var body: some View {
         let isDark = iconStyle == 1 || (iconStyle == 2 && colorScheme == .dark)
@@ -2350,7 +2434,8 @@ private struct LCSpringBoardIconContent: View {
                     makeMenu: makeMenu,
                     onTap: onTap,
                     onDragBegan: onDragBegan,
-                    onDragEnded: onDragEnded
+                    onDragEnded: onDragEnded,
+                    onContextMenuChanged: onContextMenuChanged
                 )
                 .frame(width: iconSize, height: iconSize)
                 
@@ -2416,6 +2501,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
     let onTap: () -> Void
     let onDragBegan: (String) -> Void
     let onDragEnded: () -> Void
+    let onContextMenuChanged: (Bool) -> Void
     
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -2610,6 +2696,7 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
         }
         
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+            parent.onContextMenuChanged(true)
             if let animator {
                 animator.addAnimations { [weak self] in
                     self?.hostView?.pressDimView.alpha = 0
@@ -2633,10 +2720,12 @@ private struct LCSpringBoardIconInteractiveView: UIViewRepresentable {
                 animator.addCompletion { [weak self] in
                     self?.hostView?.isInteractionActive = false
                     self?.hostView?.setRestingShadowVisible(true)
+                    self?.parent.onContextMenuChanged(false)
                 }
             } else {
                 hostView?.isInteractionActive = false
                 hostView?.setRestingShadowVisible(true)
+                parent.onContextMenuChanged(false)
             }
         }
         
@@ -2702,6 +2791,10 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
     var onDropPerformed: (String, CGPoint) -> Void
     var onDragEnded: () -> Void
     var onExternalURLDrop: (URL) -> Void
+    var pullRefreshTriggerOffset: CGFloat
+    var canPullToRefresh: () -> Bool
+    var onPullRefreshChanged: (CGFloat) -> Void
+    var onPullRefreshEnded: (Bool) -> Void
     
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -2761,9 +2854,15 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
         private weak var attachedVC: UIViewController?
         private weak var attachedHost: UIView?
         private var blankLongPress: UILongPressGestureRecognizer?
+        private var pullRefreshPan: UIPanGestureRecognizer?
         private var dropInteraction: UIDropInteraction?
         private var menuTriggerButton: UIButton?
         private var lastPresentedMenuId: UUID?
+        private var panTouchStartTime: TimeInterval = 0
+        private var panTouchStartGlobalPoint: CGPoint = .zero
+        private var pullThresholdReached = false
+        private var currentPullOffset: CGFloat = 0
+        private let pullFeedback = UIImpactFeedbackGenerator(style: .medium)
         
         init(parent: LCSpringBoardHostGestureBridge) {
             self.parent = parent
@@ -2781,12 +2880,19 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             lp.delegate = self
             host.addGestureRecognizer(lp)
             
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePullRefreshPan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.delegate = self
+            host.addGestureRecognizer(pan)
+            
             let drop = UIDropInteraction(delegate: self)
             host.addInteraction(drop)
             
             attachedVC = vc
             attachedHost = host
             blankLongPress = lp
+            pullRefreshPan = pan
             dropInteraction = drop
         }
         
@@ -2794,12 +2900,16 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             if let lp = blankLongPress, let host = attachedHost {
                 host.removeGestureRecognizer(lp)
             }
+            if let pan = pullRefreshPan, let host = attachedHost {
+                host.removeGestureRecognizer(pan)
+            }
             if let drop = dropInteraction, let host = attachedHost {
                 host.removeInteraction(drop)
             }
             menuTriggerButton?.removeFromSuperview()
             menuTriggerButton = nil
             blankLongPress = nil
+            pullRefreshPan = nil
             dropInteraction = nil
             attachedHost = nil
             attachedVC = nil
@@ -2842,7 +2952,33 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             }
         }
         
-        // MARK: - Blank-area long press
+        // MARK: - Blank-area long press & pull-to-refresh
+        
+        private func isInsideVirtualWindowsHost(_ view: UIView?) -> Bool {
+            guard #available(iOS 16.0, *) else {
+                return false
+            }
+            var candidate = view
+            while let current = candidate {
+                if current is VirtualWindowsHostView {
+                    return true
+                }
+                candidate = current.superview
+            }
+            return false
+        }
+        
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer === pullRefreshPan else {
+                return true
+            }
+            guard parent.canPullToRefresh(), !isInsideVirtualWindowsHost(touch.view) else {
+                return false
+            }
+            panTouchStartTime = ProcessInfo.processInfo.systemUptime
+            panTouchStartGlobalPoint = touch.window.map { touch.location(in: $0) } ?? .zero
+            return true
+        }
         
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let refView = bridgeView,
@@ -2853,8 +2989,59 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
             let globalPt = gestureRecognizer.location(in: window)
             let refGlobal = refView.convert(refView.bounds, to: window)
             guard refGlobal.contains(globalPt) else { return false }
+            if gestureRecognizer === pullRefreshPan, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                guard parent.canPullToRefresh(), let host = attachedHost else {
+                    return false
+                }
+                if ProcessInfo.processInfo.systemUptime - panTouchStartTime > 0.25 && parent.isPointOnApp(panTouchStartGlobalPoint) {
+                    return false
+                }
+                let translation = pan.translation(in: host)
+                let velocity = pan.velocity(in: host)
+                guard translation.y > 0 && translation.y > abs(translation.x) * 1.25 else {
+                    return false
+                }
+                if abs(velocity.x) > 1 || abs(velocity.y) > 1 {
+                    return velocity.y > 0 && velocity.y > abs(velocity.x) * 1.15
+                }
+                return true
+            }
             // Stay completely out of the way when touching an app icon so native UIContextMenuInteraction + UIDragInteraction run unobstructed
             return !parent.isPointOnApp(globalPt)
+        }
+        
+        @objc private func handlePullRefreshPan(_ pan: UIPanGestureRecognizer) {
+            guard let host = attachedHost else { return }
+            switch pan.state {
+            case .began:
+                pan.setTranslation(.zero, in: host)
+                pullThresholdReached = false
+                currentPullOffset = 0
+                pullFeedback.prepare()
+            case .changed:
+                let rawY = max(0, pan.translation(in: host).y)
+                let damped = rawY > 0 ? 110 * (1 - exp(-rawY / 135)) : 0
+                currentPullOffset = damped
+                let reached = damped >= parent.pullRefreshTriggerOffset
+                if reached && !pullThresholdReached {
+                    pullThresholdReached = true
+                    pullFeedback.impactOccurred()
+                } else if !reached && pullThresholdReached {
+                    pullThresholdReached = false
+                }
+                parent.onPullRefreshChanged(damped)
+            case .ended:
+                let shouldTrigger = currentPullOffset >= parent.pullRefreshTriggerOffset
+                pullThresholdReached = false
+                currentPullOffset = 0
+                parent.onPullRefreshEnded(shouldTrigger)
+            case .cancelled, .failed:
+                pullThresholdReached = false
+                currentPullOffset = 0
+                parent.onPullRefreshEnded(false)
+            default:
+                break
+            }
         }
         
         @objc private func handleBlankLongPress(_ gesture: UILongPressGestureRecognizer) {
