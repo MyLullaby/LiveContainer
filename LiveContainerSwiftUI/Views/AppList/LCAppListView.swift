@@ -296,7 +296,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UserDefaults.standard.set(nil, forKey: "webPageToOpen")
                 }
                 
-                if sharedModel.selectedTab == .apps, let link = sharedModel.deepLink {
+                if sharedModel.selectedTab == "apps", let link = sharedModel.deepLink {
                     sharedModel.deepLink = nil
                     handleURL(url: link)
                     isViewAppeared = true
@@ -305,7 +305,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .apps, let link else { return }
+            guard sharedModel.selectedTab == "apps", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
@@ -1032,10 +1032,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         if sharedModel.multiLCStatus != 2 {
             featureActions.append(UIAction(title: "lc.tabView.sources".loc, image: UIImage(systemName: "books.vertical")) { _ in
-                sharedModel.selectedTab = .sources
+                sharedModel.selectedTab = "sources"
             })
             featureActions.append(UIAction(title: "lc.tabView.tweaks".loc, image: UIImage(systemName: "wrench.and.screwdriver")) { _ in
-                sharedModel.selectedTab = .tweaks
+                sharedModel.selectedTab = "tweaks"
             })
         }
         if !featureActions.isEmpty {
@@ -1050,7 +1050,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Task { await onOpenWebViewTapped() }
             },
             UIAction(title: "lc.tabView.settings".loc, image: UIImage(systemName: "gearshape")) { _ in
-                sharedModel.selectedTab = .settings
+                sharedModel.selectedTab = "settings"
             },
             UIAction(title: "lc.helpView.title".loc, image: UIImage(systemName: "questionmark.circle")) { _ in
                 helpPresent = true
@@ -2373,7 +2373,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     private func receivePendingShare() {
         guard let url = LCSharedUtils.takePendingShareURL() else { return }
-        sharedModel.selectedTab = .apps
+        sharedModel.selectedTab = "apps"
         handleURL(url: url, fromShare: true)
     }
     

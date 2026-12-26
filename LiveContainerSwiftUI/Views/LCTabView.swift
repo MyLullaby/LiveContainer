@@ -8,10 +8,6 @@
 import Foundation
 import SwiftUI
 
-extension LCTabIdentifier: Identifiable {
-    public var id: Self { self }
-}
-
 struct LCTabView: View {
     @State var errorShow = false
     @State var crashReportShow = false
@@ -22,9 +18,10 @@ struct LCTabView: View {
     @State var shouldToggleMainWindowOpen = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
+    @StateObject private var addOnControllers = LCTabControllerStore()
     @AppStorage("LCShowTweaksTab", store: LCUtils.appGroupUserDefault) private var showTweaksTab = false
     @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) private var springBoardMode = true
-    @State private var springBoardModalTab: LCTabIdentifier? = nil
+    @State private var springBoardModalTab: String? = nil
 
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
@@ -33,26 +30,28 @@ struct LCTabView: View {
             if springBoardMode {
                 LCAppListView()
                     .onChange(of: sharedModel.selectedTab) { newTab in
-                        if newTab == .sources || newTab == .settings || newTab == .tweaks {
+                        if newTab == "sources" || newTab == "settings" || newTab == "tweaks" {
                             springBoardModalTab = newTab
-                        } else if newTab == .apps {
+                        } else if newTab == "apps" {
                             springBoardModalTab = nil
                         }
                     }
                     .sheet(item: $springBoardModalTab, onDismiss: {
-                        if sharedModel.selectedTab != .apps {
-                            sharedModel.selectedTab = .apps
+                        if sharedModel.selectedTab != "apps" {
+                            sharedModel.selectedTab = "apps"
                         }
                     }) { tab in
                         Group {
                             switch tab {
-                            case .sources:
+                            case "sources":
                                 LCSourcesView()
-                            case .tweaks:
+                            case "tweaks":
                                 LCTweaksView()
-                            case .settings:
+                            case "settings":
                                 LCSettingsView()
-                            case .apps:
+                            case "apps":
+                                EmptyView()
+                            default:
                                 EmptyView()
                             }
                         }
@@ -61,35 +60,37 @@ struct LCTabView: View {
                     }
             } else {
                 TabView(selection: $sharedModel.selectedTab) {
-                    if DataManager.shared.model.multiLCStatus != 2 {
-                        LCSourcesView()
+                    ForEach(LCUITweakHelper.tabBarItems(), id: \.tag) { item in
+                        LCTabBarItemView(item: item, controllers: addOnControllers)
+                            .ignoresSafeArea(.container)
                             .tabItem {
-                                Label("lc.tabView.sources".loc, systemImage: "books.vertical")
+                                Label(item.tabBarText, systemImage: item.tabBarSystemImage)
                             }
-                            .tag(LCTabIdentifier.sources)
+                            .tag(item.tag)
                     }
+
                     LCAppListView()
                         .tabItem {
                             Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                         }
-                        .tag(LCTabIdentifier.apps)
-                    if DataManager.shared.model.multiLCStatus != 2 && showTweaksTab {
+                        .tag("apps")
+                    if sharedModel.showsTweaksTab && showTweaksTab {
                         LCTweaksView()
                             .tabItem{
                                 Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
                             }
-                            .tag(LCTabIdentifier.tweaks)
+                            .tag("tweaks")
                     }
                     
                     LCSettingsView()
                         .tabItem {
                             Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
                         }
-                        .tag(LCTabIdentifier.settings)
+                        .tag("settings")
                 }
                 .onChange(of: showTweaksTab) { newValue in
-                    if !newValue && sharedModel.selectedTab == .tweaks {
-                        sharedModel.selectedTab = .apps
+                    if !newValue && sharedModel.selectedTab == "tweaks" {
+                        sharedModel.selectedTab = "apps"
                     }
                 }
             }
@@ -97,7 +98,7 @@ struct LCTabView: View {
         .onChange(of: springBoardMode) { isSB in
             if isSB {
                 springBoardModalTab = nil
-                sharedModel.selectedTab = .apps
+                sharedModel.selectedTab = "apps"
             }
         }
         .downloadAlert(helper: downloadHelper)
@@ -196,7 +197,7 @@ struct LCTabView: View {
         let returnResult = LCSharedUtils.handleReturnToLibraryURL(url)
         NSLog("[LC][RTL] dispatchURL result=%@ url=%@", String(describing: returnResult), url.absoluteString)
         if returnResult != .notHandled {
-            sharedModel.selectedTab = .apps
+            sharedModel.selectedTab = "apps"
             if returnResult == .showAppList, sharedModel.multiLCStatus != 2,
                let value = LCUtils.appGroupUserDefault.string(forKey: "LCPluginPendingImportURL") {
                 var components = URLComponents(string: "livecontainer://import-plugin")!
@@ -215,11 +216,11 @@ struct LCTabView: View {
         }
         repeat {
             if url.isFileURL {
-                sharedModel.selectedTab = .apps
+                sharedModel.selectedTab = "apps"
                 break
             }
             if url.scheme?.lowercased() == "sidestore" {
-                sharedModel.selectedTab = .apps
+                sharedModel.selectedTab = "apps"
                 break
             }
             
@@ -229,11 +230,11 @@ struct LCTabView: View {
             
             switch host {
             case "livecontainer-launch", "guest-route", "install", "import-plugin", "open-web-page", "open-url":
-                sharedModel.selectedTab = .apps
+                sharedModel.selectedTab = "apps"
             case "certificate":
-                sharedModel.selectedTab = .settings
+                sharedModel.selectedTab = "settings"
             case "source":
-                sharedModel.selectedTab = .sources
+                sharedModel.selectedTab = "sources"
             default:
                 return
             }

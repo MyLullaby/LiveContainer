@@ -650,12 +650,12 @@ struct LCSourcesView: View {
         }
 
         .onAppear {
-            if sharedModel.selectedTab == .sources || LCUtils.appGroupUserDefault.object(forKey: "LCSpringBoardMode") == nil || LCUtils.appGroupUserDefault.bool(forKey: "LCSpringBoardMode") {
+            if sharedModel.selectedTab == "sources" || LCUtils.appGroupUserDefault.object(forKey: "LCSpringBoardMode") == nil || LCUtils.appGroupUserDefault.bool(forKey: "LCSpringBoardMode") {
                 viewModel.loadSourcesIfNeeded()
             }
             expandedSources = []
             if !isViewAppeared {
-                guard sharedModel.selectedTab == .sources, let link = sharedModel.deepLink else { return }
+                guard sharedModel.selectedTab == "sources", let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
                 handleURL(url: link)
                 isViewAppeared = true
@@ -671,7 +671,7 @@ struct LCSourcesView: View {
             expandedSources = expandedSources.intersection(newSet)
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .sources, let link else { return }
+            guard sharedModel.selectedTab == "sources", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
@@ -766,7 +766,7 @@ struct LCSourcesView: View {
     @MainActor
     private func install(downloadURL: URL) {
         withAnimation {
-            DataManager.shared.model.selectedTab = .apps
+            DataManager.shared.model.selectedTab = "apps"
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": downloadURL])
@@ -793,7 +793,7 @@ struct LCSourcesView: View {
                     }
                 }
                 if let sourceUrl {
-                    DataManager.shared.model.selectedTab = .sources
+                    DataManager.shared.model.selectedTab = "sources"
                     Task { await handleAddSource(sourceUrl) }
                 }
             }
