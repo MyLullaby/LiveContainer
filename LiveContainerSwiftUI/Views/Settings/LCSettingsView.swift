@@ -223,12 +223,10 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.selected32BitEmulator".loc)
                     }
-
-                    if sharedModel.multiLCStatus == 0 {
-                        NavigationLink("lc.addOns.title".loc) {
-                            LCAddOnsView()
-                        }
+                    NavigationLink("lc.addOns.title".loc) {
+                        LCAddOnsView()
                     }
+                    
                 }
                 
                 Section{
