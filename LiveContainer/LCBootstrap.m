@@ -1120,7 +1120,7 @@ int LiveContainerMain(int argc, char *argv[]) {
             }
             
             NSURL* url = [NSURL URLWithString:urlStr];
-            if([[NSClassFromString(@"UIApplication") sharedApplication] canOpenURL:url]){
+            if([LCSharedUtils canOpenLCScheme:runningLC] || [[NSClassFromString(@"UIApplication") sharedApplication] canOpenURL:url]){
                 [[NSClassFromString(@"UIApplication") sharedApplication] openURL:url options:@{} completionHandler:nil];
                 
                 NSString *launchUrl = [lcUserDefaults stringForKey:@"launchAppUrlScheme"];

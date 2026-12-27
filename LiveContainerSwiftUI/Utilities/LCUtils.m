@@ -257,6 +257,60 @@
     });
 }
 
++ (NSInteger)lcCopyIndexFromBundleName:(NSString *)bundleName {
+    if (![bundleName isKindOfClass:NSString.class]) return 0;
+    NSString *lower = bundleName.lowercaseString;
+    if (![lower hasPrefix:@"livecontainer"]) return 0;
+    NSString *suffix = [lower substringFromIndex:@"livecontainer".length];
+    if (!suffix.length || [suffix hasPrefix:@"0"]) return 0;
+    for (NSUInteger i = 0; i < suffix.length; i++) {
+        unichar ch = [suffix characterAtIndex:i];
+        if (ch < '0' || ch > '9') return 0;
+    }
+    NSInteger value = [suffix integerValue];
+    return value >= 2 ? value : 0;
+}
+
++ (NSString *)displayNameForLCBundleName:(NSString *)bundleName {
+    NSInteger idx = [self lcCopyIndexFromBundleName:bundleName];
+    if (idx < 2) return bundleName;
+    static NSArray<NSString *> *names;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        names = @[
+            @"LCalendar", @"LStar", @"LCompass", @"LMoon", @"LCloud",
+            @"LWave", @"LPrism", @"LLeaf", @"LOrbit",
+            @"LNote", @"LMist", @"LWind", @"LSpark", @"LDrop",
+            @"LBloom", @"LPeak", @"LPath", @"LStream", @"LGlow",
+            @"LDawn", @"LDusk", @"LDrift", @"LFrost", @"LEcho",
+            @"LHorizon", @"LBreeze", @"LTide", @"LAmber", @"LVelvet"
+        ];
+    });
+    NSUInteger offset = (NSUInteger)(idx - 2);
+    if (offset < names.count) {
+        return names[offset];
+    }
+    return [NSString stringWithFormat:@"LStudio%ld", (long)idx];
+}
+
++ (NSString *)iconNameForLCBundleName:(NSString *)bundleName {
+    NSInteger idx = [self lcCopyIndexFromBundleName:bundleName];
+    if (idx == 2) return @"AppIconCalendar";
+    if (idx == 3) return @"AppIconSparkles";
+    if (idx >= 4) {
+        static NSArray<NSString *> *cycle;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            cycle = @[
+                @"AppIconCompass", @"AppIconMoon", @"AppIconCloud",
+                @"AppIconWave", @"AppIconPrism", @"AppIconLeaf", @"AppIconOrbit"
+            ];
+        });
+        return cycle[(NSUInteger)(idx - 4) % cycle.count];
+    }
+    return @"AppIconGrey";
+}
+
 + (NSURL *)archiveIPAWithBundleName:(NSString*)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error {
     if (*error) return nil;
 
@@ -280,14 +334,7 @@
     NSMutableDictionary *infoDict = [NSMutableDictionary dictionaryWithContentsOfURL:infoPath];
     if (!infoDict) return nil;
     
-    NSString *displayName = newBundleName;
-    if ([newBundleName caseInsensitiveCompare:@"LiveContainer2"] == NSOrderedSame) {
-        displayName = @"LCalendar";
-    }
-    
-    if ([newBundleName caseInsensitiveCompare:@"LiveContainer3"] == NSOrderedSame) {
-        displayName = @"LStar";
-    }
+    NSString *displayName = [self displayNameForLCBundleName:newBundleName];
     
     infoDict[@"CFBundleDisplayName"] = displayName;
     infoDict[@"CFBundleName"] = newBundleName;
@@ -315,17 +362,33 @@
         [infoDict[@"CFBundleURLTypes"] removeLastObject];
     }
     [infoDict removeObjectForKey:@"UTExportedTypeDeclarations"];
-    infoDict[@"CFBundleIconName"] = @"AppIconGrey";
-    if (infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
-        infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIconGrey";
+    NSString *iconName = [self iconNameForLCBundleName:newBundleName];
+    NSDictionary *altIcons = infoDict[@"CFBundleIcons"][@"CFBundleAlternateIcons"];
+    if ([altIcons isKindOfClass:NSDictionary.class] && altIcons[iconName]) {
+        infoDict[@"CFBundleIconName"] = iconName;
+        NSMutableDictionary *iconsDict = [infoDict[@"CFBundleIcons"] isKindOfClass:NSDictionary.class]
+            ? [infoDict[@"CFBundleIcons"] mutableCopy]
+            : [NSMutableDictionary dictionary];
+        iconsDict[@"CFBundlePrimaryIcon"] = [@{@"CFBundleIconName": iconName} mutableCopy];
+        infoDict[@"CFBundleIcons"] = iconsDict;
+        if ([infoDict[@"CFBundleIcons~ipad"] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary *ipadIcons = [infoDict[@"CFBundleIcons~ipad"] mutableCopy];
+            ipadIcons[@"CFBundlePrimaryIcon"] = [@{@"CFBundleIconName": iconName} mutableCopy];
+            infoDict[@"CFBundleIcons~ipad"] = ipadIcons;
+        }
+    } else {
+        infoDict[@"CFBundleIconName"] = @"AppIconGrey";
+        if (infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
+            infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIconGrey";
+        }
+        infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIconGrey60x60";
+        
+        if (infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
+            infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIconGrey";
+        }
+        infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIconGrey60x60";
+        infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][1] = @"AppIconGrey76x76";
     }
-    infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIconGrey60x60";
-    
-    if (infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
-        infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIconGrey";
-    }
-    infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIconGrey60x60";
-    infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][1] = @"AppIconGrey76x76";
     [infoDict addEntriesFromDictionary:extraInfoDict];
     
     // reset a executable name so they don't look the same on the log

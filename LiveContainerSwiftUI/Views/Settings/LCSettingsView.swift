@@ -575,13 +575,27 @@ struct LCSettingsView: View {
     }
     
     func currentAppIconDisplayName() -> String {
-        switch UIApplication.shared.alternateIconName {
+        switch UIApplication.shared.alternateIconName ?? (Bundle.main.infoDictionary?["CFBundleIconName"] as? String) {
         case "AppIconBooks":
             return "Books"
         case "AppIconCalendar":
             return "Calendar"
         case "AppIconSparkles":
             return "Sparkles"
+        case "AppIconCompass":
+            return "Compass"
+        case "AppIconMoon":
+            return "Moon"
+        case "AppIconCloud":
+            return "Cloud"
+        case "AppIconWave":
+            return "Wave"
+        case "AppIconPrism":
+            return "Prism"
+        case "AppIconLeaf":
+            return "Leaf"
+        case "AppIconOrbit":
+            return "Orbit"
         default:
             return "Books"
         }

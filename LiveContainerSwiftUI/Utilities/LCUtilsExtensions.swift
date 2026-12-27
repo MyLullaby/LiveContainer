@@ -920,8 +920,7 @@ extension LCUtils {
             }
             
             // Check if the app is installed
-            guard let url = URL(string: "\(scheme)://"),
-                  UIApplication.shared.canOpenURL(url) else {
+            guard LCSharedUtils.canOpenLCScheme(scheme) else {
                 continue
             }
             

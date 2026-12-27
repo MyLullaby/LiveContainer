@@ -305,7 +305,7 @@ class LCAppModel: ObservableObject, Hashable {
                     URLQueryItem(name: "url", value: Data(urlStr.utf8).base64EncodedString())
                 ]
             }
-            if await UIApplication.shared.canOpenURL(openURLComp.url!) {
+            if LCSharedUtils.canOpenLCScheme(runningLC) {
                 await UIApplication.shared.open(openURLComp.url!)
                 return
             }

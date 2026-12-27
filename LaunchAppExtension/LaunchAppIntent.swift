@@ -85,8 +85,8 @@ struct LaunchAppIntent: AppIntent {
         var isLiveContainerURL = normalizedLaunchScheme == "livecontainer"
         let preferredScheme = isLiveContainerURL ? nil : (normalizedLaunchScheme == "livecontainer1" ? "livecontainer" : normalizedLaunchScheme)
         
-        if let preferredScheme, let schemes = LCSharedUtils.lcUnorderedUrlSchemes() {
-            isLiveContainerURL = schemes.contains(preferredScheme)
+        if let preferredScheme {
+            isLiveContainerURL = LCSharedUtils.isValidLCScheme(preferredScheme)
         }
         
         if !isLiveContainerURL && normalizedLaunchScheme != "sidestore" {

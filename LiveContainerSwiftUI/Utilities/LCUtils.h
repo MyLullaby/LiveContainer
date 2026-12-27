@@ -27,6 +27,8 @@ uint32_t dyld_get_sdk_version(const struct mach_header* mh);
 
 + (BOOL)extractPluginArchive:(NSString *)path toPath:(NSString *)destination error:(NSError **)error;
 + (void)validateJITLessSetupWithCompletionHandler:(void (^)(BOOL success, NSError *error))completionHandler;
++ (NSString *)displayNameForLCBundleName:(NSString *)bundleName;
++ (NSString *)iconNameForLCBundleName:(NSString *)bundleName;
 + (NSURL *)archiveIPAWithBundleName:(NSString*)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error;
 + (NSData *)certificateData;
 + (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler API_AVAILABLE(ios(16.0));

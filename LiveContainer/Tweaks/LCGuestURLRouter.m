@@ -18,7 +18,7 @@ static BOOL LCValidComponent(NSString *value) {
 
 static BOOL LCIsGuestScheme(NSString *scheme) {
     return scheme.length && ![@[@"http", @"https", @"file", @"sidestore"] containsObject:scheme.lowercaseString] &&
-        ![[LCSharedUtils lcUnorderedUrlSchemes] containsObject:scheme.lowercaseString];
+        ![LCSharedUtils isValidLCScheme:scheme];
 }
 
 static NSArray *LCSchemes(NSDictionary *info) {
@@ -147,17 +147,17 @@ static void LCSendGuestURL(NSURL *url, NSDictionary *target, void (^completion)(
     NSString *running = container.length ? [LCSharedUtils getContainerUsingLCSchemeWithFolderName:container] : nil;
     NSString *destination = running.stringByDeletingPathExtension;
     if (!destination) {
-        for (NSString *scheme in @[@"livecontainer2", @"livecontainer3", @"livecontainer"]) {
+        for (NSString *scheme in [LCSharedUtils lcUrlSchemes]) {
             if ([scheme isEqualToString:NSUserDefaults.lcAppUrlScheme] ||
                 [LCSharedUtils isLCSchemeInUse:scheme] || [LCSharedUtils isLCSchemeInUse:[scheme stringByAppendingString:@".liveprocess"]]) continue;
             if ([NSUserDefaults.lcSharedDefaults stringForKey:@"LCLaunchExtensionBundleID"] &&
                 [[NSUserDefaults.lcSharedDefaults stringForKey:@"LCLaunchExtensionScheme"] isEqualToString:scheme] &&
                 fabs([[NSUserDefaults.lcSharedDefaults objectForKey:@"LCLaunchExtensionLaunchDate"] timeIntervalSinceNow]) < 3) continue;
-            if ([UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:[scheme stringByAppendingString:@"://"]]]) { destination = scheme; break; }
+            if ([LCSharedUtils canOpenLCScheme:scheme]) { destination = scheme; break; }
         }
     }
     if (!destination) {
-        LCRouteError(@"没有可用的 LiveContainer，请安装 LC2/LC3 或退出其中正在运行的应用后重试。");
+        LCRouteError(@"没有可用的 LiveContainer，请安装更多 LiveContainer 实例或退出其中正在运行的应用后重试。");
         LCDebugLog(@"GuestURL", @"send scheme=%@ bundle=%@ result=no-available-host", url.scheme.lowercaseString, target[@"bundle"]);
         if (completion) completion(NO);
         return;

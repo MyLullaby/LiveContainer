@@ -45,6 +45,9 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
 + (NSBundle*)findBundleWithBundleId:(NSString*)bundleId isSharedAppOut:(bool*)isSharedAppOut;
 + (void)dumpPreferenceToPath:(NSString*)plistLocationTo dataUUID:(NSString*)dataUUID;
 + (NSString*)findDefaultContainerWithBundleId:(NSString*)bundleId;
++ (NSInteger)lcSchemeIndex:(NSString *)scheme;
++ (BOOL)isValidLCScheme:(NSString *)scheme;
++ (BOOL)canOpenLCScheme:(NSString *)scheme;
 + (NSArray<NSString*>*)lcUnorderedUrlSchemes;
 + (NSArray<NSString*>*)lcUrlSchemes;
 @end

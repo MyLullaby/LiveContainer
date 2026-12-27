@@ -38,11 +38,14 @@ NSString* findDefaultContainerWithBundleId(NSString* bundleId) {
 }
 
 void forEachInstalledNotCurrentLC(BOOL isFree, void (^block)(NSString* scheme, BOOL* isBreak)) {
-    for(NSString* scheme in [NSClassFromString(@"LCSharedUtils") lcUrlSchemes]) {
+    Class sharedUtils = NSClassFromString(@"LCSharedUtils");
+    for(NSString* scheme in [sharedUtils lcUrlSchemes]) {
         if([scheme isEqualToString:NSUserDefaults.lcAppUrlScheme]) {
             continue;
         }
-        BOOL isInstalled = [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString: [NSString stringWithFormat: @"%@://", scheme]]];
+        BOOL isInstalled = [sharedUtils respondsToSelector:@selector(canOpenLCScheme:)]
+            ? [sharedUtils canOpenLCScheme:scheme]
+            : [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString: [NSString stringWithFormat: @"%@://", scheme]]];
         if(!isInstalled) {
             continue;
         }

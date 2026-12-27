@@ -8,7 +8,7 @@
 import SwiftUI
 
 struct LCAppIconPickerView: View {
-    @State private var currentIconName: String? = UIApplication.shared.alternateIconName
+    @State private var currentIconName: String? = UIApplication.shared.alternateIconName ?? (Bundle.main.infoDictionary?["CFBundleIconName"] as? String)
     @State var errorShow = false
     @State var errorInfo = ""
     
@@ -16,6 +16,13 @@ struct LCAppIconPickerView: View {
         ("Books", "IconPreviewBooks", "AppIconBooks"),
         ("Calendar", "IconPreviewCalendar", "AppIconCalendar"),
         ("Sparkles", "IconPreviewSparkles", "AppIconSparkles"),
+        ("Compass", "IconPreviewCompass", "AppIconCompass"),
+        ("Moon", "IconPreviewMoon", "AppIconMoon"),
+        ("Cloud", "IconPreviewCloud", "AppIconCloud"),
+        ("Wave", "IconPreviewWave", "AppIconWave"),
+        ("Prism", "IconPreviewPrism", "AppIconPrism"),
+        ("Leaf", "IconPreviewLeaf", "AppIconLeaf"),
+        ("Orbit", "IconPreviewOrbit", "AppIconOrbit"),
     ]
     
     var body: some View {

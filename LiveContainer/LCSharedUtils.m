@@ -22,7 +22,7 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 @end
 
 static NSURL *LCShareRequestFile(NSString *scheme) {
-    if (!scheme.length || ![[LCSharedUtils lcUnorderedUrlSchemes] containsObject:scheme]) return nil;
+    if (!scheme.length || ![LCSharedUtils isValidLCScheme:scheme]) return nil;
     NSURL *directory = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"Library/Caches/LCShareRequests" isDirectory:YES];
     return [directory URLByAppendingPathComponent:[scheme stringByAppendingPathExtension:@"plist"]];
 }
@@ -273,7 +273,7 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
 }
 
 + (BOOL)queueShareURL:(NSURL *)url forHost:(NSString *)scheme error:(NSError **)error {
-    if (![[self lcUnorderedUrlSchemes] containsObject:scheme] || ![url.scheme isEqualToString:scheme]) {
+    if (![self isValidLCScheme:scheme] || ![url.scheme isEqualToString:scheme]) {
         if (error) *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil];
         return NO;
     }
@@ -324,9 +324,8 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
 
 + (NSURL *)guestStopURLForContainer:(NSString *)folderName host:(NSString *)scheme {
     NSString *source = NSUserDefaults.lcAppUrlScheme;
-    NSArray *schemes = [self lcUnorderedUrlSchemes];
     NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
-    if (!defaults || ![schemes containsObject:scheme] || ![schemes containsObject:source]) return nil;
+    if (!defaults || ![self isValidLCScheme:scheme] || ![self isValidLCScheme:source]) return nil;
     NSString *nonce = NSUUID.UUID.UUIDString;
     [defaults setObject:@{@"container": folderName, @"nonce": nonce, @"source": source, @"date": NSDate.date}
                  forKey:[@"LCGuestStop." stringByAppendingString:scheme]];
@@ -346,7 +345,7 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
     NSDate *date = request[@"date"];
     if (!date || fabs(date.timeIntervalSinceNow) > 15) return nil;
     NSString *source = request[@"source"];
-    if (![[self lcUnorderedUrlSchemes] containsObject:source]) return nil;
+    if (![self isValidLCScheme:source]) return nil;
     return @{@"container": request[@"container"], @"source": source};
 }
 
@@ -751,14 +750,86 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
     return infoDict[@"LCDataUUID"];
 }
 
++ (NSInteger)lcSchemeIndex:(NSString *)scheme {
+    if (![scheme isKindOfClass:NSString.class]) return 0;
+    NSString *lower = scheme.lowercaseString;
+    if ([lower isEqualToString:@"livecontainer"]) return 1;
+    if (![lower hasPrefix:@"livecontainer"]) return 0;
+    NSString *suffix = [lower substringFromIndex:@"livecontainer".length];
+    if (!suffix.length || [suffix hasPrefix:@"0"]) return 0;
+    for (NSUInteger i = 0; i < suffix.length; i++) {
+        unichar ch = [suffix characterAtIndex:i];
+        if (ch < '0' || ch > '9') return 0;
+    }
+    NSInteger value = [suffix integerValue];
+    return value >= 2 ? value : 0;
+}
+
++ (BOOL)isValidLCScheme:(NSString *)scheme {
+    return [self lcSchemeIndex:scheme] >= 1;
+}
+
++ (BOOL)canOpenLCScheme:(NSString *)scheme {
+    if (![self isValidLCScheme:scheme]) return NO;
+    NSURL *url = [NSURL URLWithString:[scheme.lowercaseString stringByAppendingString:@"://"]];
+    if (!url) return NO;
+    Class appClass = NSClassFromString(@"UIApplication");
+    if (appClass && [appClass respondsToSelector:@selector(sharedApplication)]) {
+        UIApplication *app = [appClass sharedApplication];
+        if (app && [app canOpenURL:url]) {
+            return YES;
+        }
+    }
+    Class workspaceClass = PrivClass(LSApplicationWorkspace);
+    if (workspaceClass && [workspaceClass respondsToSelector:@selector(defaultWorkspace)]) {
+        LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
+        if (workspace && [workspace respondsToSelector:@selector(isApplicationAvailableToOpenURL:error:)]) {
+            NSError *error = nil;
+            return [workspace isApplicationAvailableToOpenURL:url error:&error];
+        }
+    }
+    return NO;
+}
+
 + (NSArray<NSString*>*)lcUnorderedUrlSchemes {
-    NSArray<NSString *> *defaultSchemes = @[@"livecontainer", @"livecontainer2", @"livecontainer3"];
-    return defaultSchemes;
+    NSMutableSet<NSString *> *schemeSet = [NSMutableSet set];
+    [schemeSet addObject:@"livecontainer"];
+    for (NSInteger i = 2; i <= 30; i++) {
+        [schemeSet addObject:[NSString stringWithFormat:@"livecontainer%ld", (long)i]];
+    }
+    NSUserDefaults *shared = NSUserDefaults.lcSharedDefaults;
+    NSDictionary *rep = [shared dictionaryRepresentation];
+    NSString *prefix = @"LCBundleID.";
+    for (NSString *key in rep) {
+        if ([key hasPrefix:prefix]) {
+            NSString *candidate = [key substringFromIndex:prefix.length].lowercaseString;
+            if ([self isValidLCScheme:candidate]) {
+                [schemeSet addObject:candidate];
+            }
+        }
+    }
+    id savedValue = [shared objectForKey:@"LCMultiLaunchPriority"];
+    if ([savedValue isKindOfClass:NSArray.class]) {
+        for (id value in (NSArray *)savedValue) {
+            if ([value isKindOfClass:NSString.class]) {
+                NSString *candidate = [(NSString *)value lowercaseString];
+                if ([self isValidLCScheme:candidate]) {
+                    [schemeSet addObject:candidate];
+                }
+            }
+        }
+    }
+    return [schemeSet.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSInteger ia = [self lcSchemeIndex:a];
+        NSInteger ib = [self lcSchemeIndex:b];
+        if (ia < ib) return NSOrderedAscending;
+        if (ia > ib) return NSOrderedDescending;
+        return [a compare:b];
+    }];
 }
 
 + (NSArray<NSString*>*)lcUrlSchemes {
     NSArray<NSString *> *defaultSchemes = [self lcUnorderedUrlSchemes];
-    NSSet<NSString *> *allowedSchemes = [NSSet setWithArray:defaultSchemes];
     NSMutableArray<NSString *> *result = [NSMutableArray array];
 
     id savedValue = [NSUserDefaults.lcSharedDefaults objectForKey:@"LCMultiLaunchPriority"];
@@ -769,7 +840,7 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
             }
 
             NSString *scheme = [(NSString *)value lowercaseString];
-            if(![allowedSchemes containsObject:scheme] || [result containsObject:scheme]) {
+            if(![self isValidLCScheme:scheme] || [result containsObject:scheme]) {
                 continue;
             }
 

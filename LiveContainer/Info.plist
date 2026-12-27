@@ -51,6 +51,41 @@
 				<key>CFBundleIconName</key>
 				<string>AppIconSparkles</string>
 			</dict>
+			<key>AppIconCompass</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconCompass</string>
+			</dict>
+			<key>AppIconMoon</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconMoon</string>
+			</dict>
+			<key>AppIconCloud</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconCloud</string>
+			</dict>
+			<key>AppIconWave</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconWave</string>
+			</dict>
+			<key>AppIconPrism</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconPrism</string>
+			</dict>
+			<key>AppIconLeaf</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconLeaf</string>
+			</dict>
+			<key>AppIconOrbit</key>
+			<dict>
+				<key>CFBundleIconName</key>
+				<string>AppIconOrbit</string>
+			</dict>
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
@@ -103,6 +138,33 @@
 		<string>livecontainer</string>
 		<string>livecontainer2</string>
 		<string>livecontainer3</string>
+		<string>livecontainer4</string>
+		<string>livecontainer5</string>
+		<string>livecontainer6</string>
+		<string>livecontainer7</string>
+		<string>livecontainer8</string>
+		<string>livecontainer9</string>
+		<string>livecontainer10</string>
+		<string>livecontainer11</string>
+		<string>livecontainer12</string>
+		<string>livecontainer13</string>
+		<string>livecontainer14</string>
+		<string>livecontainer15</string>
+		<string>livecontainer16</string>
+		<string>livecontainer17</string>
+		<string>livecontainer18</string>
+		<string>livecontainer19</string>
+		<string>livecontainer20</string>
+		<string>livecontainer21</string>
+		<string>livecontainer22</string>
+		<string>livecontainer23</string>
+		<string>livecontainer24</string>
+		<string>livecontainer25</string>
+		<string>livecontainer26</string>
+		<string>livecontainer27</string>
+		<string>livecontainer28</string>
+		<string>livecontainer29</string>
+		<string>livecontainer30</string>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>

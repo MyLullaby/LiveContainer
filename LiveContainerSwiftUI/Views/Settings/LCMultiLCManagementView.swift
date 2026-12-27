@@ -20,20 +20,28 @@ private struct LaunchPriorityLC: Identifiable, Hashable {
     var id: String { scheme }
 }
 
-private let knownLiveContainers = [
-    LaunchPriorityLC(scheme: "livecontainer", displayName: "LiveContainer"),
-    LaunchPriorityLC(scheme: "livecontainer2", displayName: "LiveContainer2"),
-    LaunchPriorityLC(scheme: "livecontainer3", displayName: "LiveContainer3")
-]
+private func makeLaunchPriorityLC(scheme: String) -> LaunchPriorityLC {
+    let index = LCSharedUtils.lcSchemeIndex(scheme)
+    if index <= 1 {
+        return LaunchPriorityLC(scheme: "livecontainer", displayName: "LiveContainer")
+    }
+    let copyName = "LiveContainer\(index)"
+    let friendly = LCUtils.displayName(forLCBundleName: copyName)
+    return LaunchPriorityLC(scheme: scheme.lowercased(), displayName: "\(friendly) (LC\(index))")
+}
 
 struct InstallAnotherLCButton : View {
     @State var lcName : String
+    @State var displayLabel : String
     @State var detected = false
     let delegate : InstallAnotherLCButtonDelegate
     
     init(lcName: String, delegate: InstallAnotherLCButtonDelegate) {
         self._lcName = State(initialValue: lcName)
-        self._detected = State(initialValue: UIApplication.shared.canOpenURL(URL(string: "\(lcName.lowercased())://")!))
+        let friendly = LCUtils.displayName(forLCBundleName: lcName)
+        let label = friendly == lcName ? lcName : "\(friendly) (\(lcName))"
+        self._displayLabel = State(initialValue: label)
+        self._detected = State(initialValue: LCSharedUtils.canOpenLCScheme(lcName.lowercased()))
         self.delegate = delegate
     }
     
@@ -42,7 +50,7 @@ struct InstallAnotherLCButton : View {
             Task { await delegate.installAnotherLC(name: lcName)}
         } label: {
             HStack {
-                Text(lcName)
+                Text(displayLabel)
                 Spacer()
                 if detected {
                     Text("✓")
@@ -60,7 +68,7 @@ struct InstallAnotherLCButton : View {
     }
     
     func updateInstallStatus() {
-        detected = UIApplication.shared.canOpenURL(URL(string: "\(lcName.lowercased())://")!)
+        detected = LCSharedUtils.canOpenLCScheme(lcName.lowercased())
     }
 }
 
@@ -76,14 +84,21 @@ struct LCMultiLCManagementView : View, InstallAnotherLCButtonDelegate {
     @State private var shareURL : URL? = nil
     @StateObject private var installLC2Alert = AlertHelper<Int>()
     @State private var launchPriorityItems: [LaunchPriorityLC] = []
+    @State private var visibleMaxSlot: Int = 5
 
     let storeName = LCUtils.getStoreName()
 
     var body: some View {
         Form {
             Section {
-                InstallAnotherLCButton(lcName: "LiveContainer2", delegate: self)
-                InstallAnotherLCButton(lcName: "LiveContainer3", delegate: self)
+                ForEach(2...visibleMaxSlot, id: \.self) { index in
+                    InstallAnotherLCButton(lcName: "LiveContainer\(index)", delegate: self)
+                }
+                Button {
+                    visibleMaxSlot += 5
+                } label: {
+                    Label("显示更多实例", systemImage: "plus.circle")
+                }
             } header: {
                 Text("lc.settings.multiLCInstall".loc)
             }
@@ -150,14 +165,17 @@ struct LCMultiLCManagementView : View, InstallAnotherLCButtonDelegate {
         if scheme == "livecontainer" {
             return true
         }
-        guard let url = URL(string: "\(scheme)://") else {
-            return false
-        }
-        return UIApplication.shared.canOpenURL(url)
+        return LCSharedUtils.canOpenLCScheme(scheme)
     }
 
     private func reloadLaunchPriorityItems() {
-        let installedItems = knownLiveContainers.filter { isInstalled(scheme: $0.scheme) }
+        let allKnown = (LCSharedUtils.lcUnorderedUrlSchemes() ?? ["livecontainer", "livecontainer2", "livecontainer3"])
+            .map { makeLaunchPriorityLC(scheme: $0) }
+        let installedItems = allKnown.filter { isInstalled(scheme: $0.scheme) }
+        let maxInstalledIndex = installedItems.map { LCSharedUtils.lcSchemeIndex($0.scheme) }.max() ?? 1
+        if maxInstalledIndex + 1 > visibleMaxSlot {
+            visibleMaxSlot = maxInstalledIndex + 1
+        }
         let installedByScheme = Dictionary(uniqueKeysWithValues: installedItems.map { ($0.scheme, $0) })
         let installedSchemes = Set(installedItems.map(\.scheme))
         let savedSchemes = LCUtils.appGroupUserDefault.array(forKey: multiLCLaunchPriorityKey) as? [String] ?? []
