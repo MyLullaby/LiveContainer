@@ -568,7 +568,8 @@ void LCGuestURLRouterInit(void) {
     dispatch_once(&once, ^{
         if ([LCDebugLog isEnabled]) {
             LCDebugLog(@"GuestURL", @"startup guest-url-r5 build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
-            LCDebugLog(@"GuestURL", @"own schemes=%@", LCSchemes(NSBundle.mainBundle.infoDictionary));
+            NSArray *schemes = LCSchemes(NSBundle.mainBundle.infoDictionary);
+            LCDebugLog(@"GuestURL", @"own schemes=[%@]", [schemes componentsJoinedByString:@","]);
         }
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             if (initialURLDelivered) return;

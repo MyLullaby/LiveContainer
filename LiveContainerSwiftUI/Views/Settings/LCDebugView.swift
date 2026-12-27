@@ -32,9 +32,9 @@ enum LCLogFilter: String, CaseIterable, Identifiable {
                 line.contains("[CloudKit]") ||
                 line.contains("[LCKeychain]") ||
                 lower.contains("failed") ||
-                lower.contains("error=") ||
+                (lower.contains("error=") && !lower.contains("error=none")) ||
                 lower.contains("reject") ||
-                lower.contains("denied") ||
+                (lower.contains("denied") && !lower.contains("denied=0")) ||
                 lower.contains("invalid") ||
                 lower.contains("unavailable") ||
                 lower.contains("mismatch")
@@ -56,7 +56,7 @@ enum LCLogFilter: String, CaseIterable, Identifiable {
 }
 
 struct LCDebugView: View {
-    private static let previewMaxBytes: UInt = 512 * 1024
+    private nonisolated static let previewMaxBytes: UInt = 512 * 1024
 
     @State private var filter: LCLogFilter
     @State private var rawLogs = ""

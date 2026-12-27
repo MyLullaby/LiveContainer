@@ -22,6 +22,7 @@ static NSString *const LCLogGenerationFilename = @"log.gen";
 static NSString *const LCSyncStateFilename = @"sync.state";
 static NSString *const LCSyncLockFilename = @"sync.lock";
 static NSString *const LCSyncStagingFilename = @"sync.staging";
+static NSString *const LCDeviceIDFilename = @"device.id";
 static NSString *const LCICloudLogsFolderName = @"_LCLogs";
 static NSString *const LCICloudStorageBookmarkKey = @"LCICloudStorageBookmark";
 
@@ -54,51 +55,6 @@ static dispatch_queue_t LCDebugSyncQueue(void) {
         queue = dispatch_queue_create("com.livecontainer.debuglog.sync", attr);
     });
     return queue;
-}
-
-static NSString *LCSanitizeLogFileName(NSString *rawName) {
-    if (![rawName isKindOfClass:NSString.class] || rawName.length == 0) {
-        return @"LiveContainer.log";
-    }
-    NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
-    NSCharacterSet *controls = NSCharacterSet.controlCharacterSet;
-    NSCharacterSet *whitespace = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSMutableString *result = [NSMutableString stringWithCapacity:rawName.length];
-    BOOL lastWasDash = NO;
-    for (NSUInteger i = 0; i < rawName.length; i++) {
-        unichar ch = [rawName characterAtIndex:i];
-        if ([controls characterIsMember:ch] || [invalid characterIsMember:ch] || [whitespace characterIsMember:ch]) {
-            if (!lastWasDash && result.length > 0) {
-                [result appendString:@"-"];
-                lastWasDash = YES;
-            }
-            continue;
-        }
-        [result appendFormat:@"%C", ch];
-        lastWasDash = (ch == '-');
-    }
-    NSString *trimmed = [result stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@".- "]];
-    if (trimmed.length == 0) {
-        return @"LiveContainer.log";
-    }
-    return [trimmed stringByAppendingString:@".log"];
-}
-
-static void LCCaptureDeviceLogFileNameIfNeeded(void) {
-    @synchronized(LCDebugSyncLock()) {
-        if (g_iCloudFileName.length > 0) {
-            return;
-        }
-        __block NSString *name = nil;
-        if (NSThread.isMainThread) {
-            name = UIDevice.currentDevice.name;
-        } else {
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                name = UIDevice.currentDevice.name;
-            });
-        }
-        g_iCloudFileName = LCSanitizeLogFileName(name);
-    }
 }
 
 static NSURL *LCDebugDirectory(void) {
@@ -215,6 +171,102 @@ static void LCWriteSyncState(uint64_t generation, off_t offset) {
     LCSyncState state = {generation, (int64_t)offset};
     LCPWriteAll(fd, (const char *)&state, sizeof(state), 0);
     close(fd);
+}
+
+static BOOL LCIsValidDeviceShortID(NSString *value) {
+    if (value.length < 6 || value.length > 16) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < value.length; i++) {
+        unichar ch = [value characterAtIndex:i];
+        BOOL valid = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z');
+        if (!valid) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static NSString *LCReadOrCreateDeviceShortID(void) {
+    int fd = LCOpenFileWithLock(LCDeviceIDFilename, O_CREAT | O_RDWR, YES);
+    if (fd < 0) {
+        return nil;
+    }
+    char buffer[32];
+    ssize_t n = LCPReadRetry(fd, buffer, sizeof(buffer) - 1, 0);
+    if (n > 0) {
+        buffer[n] = '\0';
+        NSString *raw = [NSString stringWithUTF8String:buffer];
+        NSString *existing = [[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+        if (LCIsValidDeviceShortID(existing)) {
+            close(fd);
+            return existing;
+        }
+    }
+    uint8_t bytes[3];
+    arc4random_buf(bytes, sizeof(bytes));
+    NSString *generated = [NSString stringWithFormat:@"%02x%02x%02x", bytes[0], bytes[1], bytes[2]];
+    const char *utf8 = generated.UTF8String;
+    BOOL saved = (utf8 != NULL && ftruncate(fd, 0) == 0 && LCPWriteAll(fd, utf8, strlen(utf8), 0));
+    close(fd);
+    return saved ? generated : nil;
+}
+
+static NSString *LCSanitizeLogFileName(NSString *rawName, NSString * _Nullable deviceID) {
+    NSString *baseName = @"LiveContainer";
+    if ([rawName isKindOfClass:NSString.class] && rawName.length > 0) {
+        NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
+        NSCharacterSet *controls = NSCharacterSet.controlCharacterSet;
+        NSCharacterSet *whitespace = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSMutableString *result = [NSMutableString stringWithCapacity:rawName.length];
+        BOOL lastWasDash = NO;
+        for (NSUInteger i = 0; i < rawName.length; i++) {
+            unichar ch = [rawName characterAtIndex:i];
+            if ([controls characterIsMember:ch] || [invalid characterIsMember:ch] || [whitespace characterIsMember:ch]) {
+                if (!lastWasDash && result.length > 0) {
+                    [result appendString:@"-"];
+                    lastWasDash = YES;
+                }
+                continue;
+            }
+            [result appendFormat:@"%C", ch];
+            lastWasDash = (ch == '-');
+        }
+        NSString *trimmed = [result stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@".- "]];
+        if (trimmed.length > 0) {
+            baseName = trimmed;
+        }
+    }
+    if (deviceID.length > 0) {
+        return [NSString stringWithFormat:@"%@-%@.log", baseName, deviceID];
+    }
+    return [baseName stringByAppendingString:@".log"];
+}
+
+static void LCCaptureDeviceLogFileNameIfNeeded(void) {
+    @synchronized(LCDebugSyncLock()) {
+        if (g_iCloudFileName.length > 0) {
+            return;
+        }
+    }
+    __block NSString *name = nil;
+    if (NSThread.isMainThread) {
+        name = UIDevice.currentDevice.name;
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            name = UIDevice.currentDevice.name;
+        });
+    }
+    NSString *deviceID = LCReadOrCreateDeviceShortID();
+    if (deviceID.length == 0) {
+        return;
+    }
+    NSString *fileName = LCSanitizeLogFileName(name, deviceID);
+    @synchronized(LCDebugSyncLock()) {
+        if (g_iCloudFileName.length == 0) {
+            g_iCloudFileName = fileName;
+        }
+    }
 }
 
 // Memory-safe in-place rolling trim (256 KB buffer, no large heap allocations).
@@ -395,6 +447,12 @@ static BOOL LCPerformICloudSync(BOOL forced, NSError **errorOut) {
         struct stat targetStat;
         BOOL targetExists = (stat(targetURL.fileSystemRepresentation, &targetStat) == 0);
         off_t targetSize = targetExists ? targetStat.st_size : -1;
+
+        if (localSize == 0 && (!targetExists || targetSize == 0)) {
+            LCWriteSyncState(currentGen, 0);
+            result = YES;
+            break;
+        }
 
         if (state.generation == currentGen && state.offset == localSize && targetExists && targetSize == localSize) {
             result = YES;
@@ -691,13 +749,21 @@ static void LCAppendLog(NSString *category, NSString *message) {
 + (void)configureICloudSyncRootURL:(nullable NSURL *)rootURL {
     LCCaptureDeviceLogFileNameIfNeeded();
     @synchronized(LCDebugSyncLock()) {
-        if (g_ownsSecurityScope && g_iCloudSyncRootURL) {
-            [g_iCloudSyncRootURL stopAccessingSecurityScopedResource];
+        BOOL preserveExisting = NO;
+        if (rootURL && g_iCloudSyncRootURL) {
+            NSString *existingPath = g_iCloudSyncRootURL.URLByStandardizingPath.path;
+            NSString *newPath = rootURL.URLByStandardizingPath.path;
+            preserveExisting = (existingPath.length > 0 && newPath.length > 0 && [existingPath isEqualToString:newPath]);
         }
-        g_ownsSecurityScope = NO;
-        g_iCloudSyncRootURL = rootURL;
-        if (!rootURL) {
-            g_lastSyncError = nil;
+        if (!preserveExisting) {
+            if (g_ownsSecurityScope && g_iCloudSyncRootURL) {
+                [g_iCloudSyncRootURL stopAccessingSecurityScopedResource];
+            }
+            g_ownsSecurityScope = NO;
+            g_iCloudSyncRootURL = rootURL;
+            if (!rootURL) {
+                g_lastSyncError = nil;
+            }
         }
     }
     if (rootURL) {

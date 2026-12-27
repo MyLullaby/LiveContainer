@@ -678,13 +678,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
                     isExternalICloud = YES;
                 }
                 const char *envLogRoot = getenv("LC_ICLOUD_LOG_ROOT_PATH");
-                if (!envLogRoot || envLogRoot[0] == '\0') {
-                    envLogRoot = getenv("LC_ICLOUD_ROOT_PATH");
+                if (envLogRoot && envLogRoot[0] != '\0') {
+                    [LCDebugLog configureICloudSyncRootURL:[NSURL fileURLWithPath:@(envLogRoot) isDirectory:YES]];
                 }
-                NSURL *logICloudURL = (envLogRoot && envLogRoot[0] != '\0')
-                    ? [NSURL fileURLWithPath:@(envLogRoot) isDirectory:YES]
-                    : nil;
-                [LCDebugLog configureICloudSyncRootURL:logICloudURL];
             } else {
                 mode = [guestContainerInfo[@"iCloudStorageMode"] isKindOfClass:NSString.class]
                     ? guestContainerInfo[@"iCloudStorageMode"]
