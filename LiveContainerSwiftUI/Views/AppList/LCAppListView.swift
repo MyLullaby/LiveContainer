@@ -2204,8 +2204,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    func showRunWhenMultitaskAlert() async -> Bool? {
-        return await runWhenMultitaskAlert.open()
+    func showRunWhenMultitaskAlert() async -> Bool {
+        return await runWhenMultitaskAlert.open() ?? false
     }
     
     func installMdm(data: Data) {

@@ -6,19 +6,22 @@
 //
 
 import Foundation
+import Combine
 import UIKit
 
-class LCContainer : ObservableObject, Hashable {
-    @Published var folderName : String
-    @Published var name : String
-    @Published var isShared : Bool
+@objc(LCContainer)
+@objcMembers
+class LCContainer : NSObject, ObservableObject, Hashable {
+    @Published dynamic var folderName : String
+    @Published dynamic var name : String
+    @Published dynamic var isShared : Bool
     
-    @Published var storageBookMark: Data?
-    @Published var resolvedContainerURL: URL?
-    @Published var bookmarkResolved = false
-    var bookmarkResolveContinuation: UnsafeContinuation<(), Never>? = nil
+    @Published dynamic var storageBookMark: Data?
+    @Published dynamic var resolvedContainerURL: URL?
+    @Published dynamic var bookmarkResolved = false
+    @nonobjc var bookmarkResolveContinuation: UnsafeContinuation<(), Never>? = nil
     
-    @Published var isolateAppGroup : Bool
+    @Published dynamic var isolateAppGroup : Bool
 
     static let availableDeviceProfiles: [String] = [
         "iPhone Duo",
@@ -38,7 +41,7 @@ class LCContainer : ObservableObject, Hashable {
         "iPhone 13 Pro"
     ]
 
-    @Published var spoofIdentifierForVendor : Bool {
+    @Published dynamic var spoofIdentifierForVendor : Bool {
         didSet {
             if spoofIdentifierForVendor && spoofedIdentifier == nil {
                 spoofedIdentifier = UUID().uuidString
@@ -46,19 +49,19 @@ class LCContainer : ObservableObject, Hashable {
         }
     }
     public var spoofedIdentifier: String?
-    @Published var deviceSpoofingEnabled: Bool = false {
+    @Published dynamic var deviceSpoofingEnabled: Bool = false {
         didSet {
             if deviceSpoofingEnabled && deviceSpoofIDFA.isEmpty {
                 deviceSpoofIDFA = UUID().uuidString
             }
         }
     }
-    @Published var deviceSpoofModelEnabled: Bool = false
-    @Published var deviceSpoofProfile: String = "iPhone 16 Pro"
-    @Published var deviceSpoofIDFA: String = ""
-    @Published var deviceSpoofDeviceName: String = ""
-    @Published var deviceSpoofFingerprintExtras: Bool = true
-    @Published var iCloudStorageMode: String = "global"
+    @Published dynamic var deviceSpoofModelEnabled: Bool = false
+    @Published dynamic var deviceSpoofProfile: String = "iPhone 16 Pro"
+    @Published dynamic var deviceSpoofIDFA: String = ""
+    @Published dynamic var deviceSpoofDeviceName: String = ""
+    @Published dynamic var deviceSpoofFingerprintExtras: Bool = true
+    @Published dynamic var iCloudStorageMode: String = "global"
     private var infoDict : [String:Any]?
     public var containerURL : URL {
         if let resolvedContainerURL {
@@ -112,6 +115,7 @@ class LCContainer : ObservableObject, Hashable {
         }
         self.storageBookMark = bookmarkData
         self.resolvedContainerURL = resolvedContainerURL
+        super.init()
     }
     
     convenience init(infoDict : [String : Any], isShared : Bool) {
