@@ -11,7 +11,13 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     
     init() {
-        DataManager.shared.model.ensureSelectedTabIsVisible()
+<<<<<<< ours
+        DataManager.shared.model.selectStartupTab()
+        let fm = FileManager()
+        var tempApps: [LCAppModel] = []
+        var tempArm32EmuApps: [LCAppModel] = []
+        var tempHiddenApps: [LCAppModel] = []
+        var tempURLSchemes: Set<String>? = DataManager.shared.model.multiLCStatus != 2 ? Set() : nil
         do {
             try DataManager.shared.model.reloadApps()
         } catch {
