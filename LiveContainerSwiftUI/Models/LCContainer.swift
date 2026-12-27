@@ -58,6 +58,7 @@ class LCContainer : ObservableObject, Hashable {
     @Published var deviceSpoofIDFA: String = ""
     @Published var deviceSpoofDeviceName: String = ""
     @Published var deviceSpoofFingerprintExtras: Bool = true
+    @Published var iCloudStorageMode: String = "global"
     private var infoDict : [String:Any]?
     public var containerURL : URL {
         if let resolvedContainerURL {
@@ -207,6 +208,12 @@ class LCContainer : ObservableObject, Hashable {
         }
         deviceSpoofDeviceName = plistInfo["deviceSpoofDeviceName"] as? String ?? ""
         deviceSpoofFingerprintExtras = plistInfo["deviceSpoofFingerprintExtras"] as? Bool ?? true
+        let mode = plistInfo["iCloudStorageMode"] as? String
+        if mode == "local" || mode == "custom" || mode == "global" {
+            iCloudStorageMode = mode!
+        } else {
+            iCloudStorageMode = "global"
+        }
     }
     
     func applyLegacyHostIDFVIfNeeded() {
@@ -243,7 +250,8 @@ class LCContainer : ObservableObject, Hashable {
             "deviceSpoofProfile": deviceSpoofProfile,
             "deviceSpoofIDFA": deviceSpoofIDFA,
             "deviceSpoofDeviceName": deviceSpoofDeviceName,
-            "deviceSpoofFingerprintExtras": deviceSpoofFingerprintExtras
+            "deviceSpoofFingerprintExtras": deviceSpoofFingerprintExtras,
+            "iCloudStorageMode": iCloudStorageMode
         ]
         if let spoofedIdentifier {
             infoDict!["spoofedIdentifierForVendor"] = spoofedIdentifier

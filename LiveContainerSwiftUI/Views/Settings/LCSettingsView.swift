@@ -9,6 +9,7 @@ import Foundation
 import CoreImage
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 enum JITEnablerType : Int, CaseIterable, Identifiable {
@@ -76,6 +77,8 @@ struct LCSettingsView: View {
     @EnvironmentObject private var sharedModel : SharedModel
     
     @State private var isViewAppeared = false
+    @State private var choosingICloudFolder = false
+    @State private var iCloudFolderStatus: LCICloudStorageConfig.FolderStatus = .localDefault
     
     let storeName = LCUtils.getStoreName()
     
@@ -331,6 +334,41 @@ struct LCSettingsView: View {
                 }
 
                 Section {
+                    HStack {
+                        Text("存储位置")
+                        Spacer()
+                        switch iCloudFolderStatus {
+                        case .localDefault:
+                            Text("本地磁盘（容器内）")
+                                .foregroundStyle(.secondary)
+                        case .authorized(let name):
+                            Text(name)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        case .staleOrUnavailable(let name):
+                            Text("已失效（\(name)），请重新选择")
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    Button("选择外部文件夹（支持 iCloud Drive）") {
+                        choosingICloudFolder = true
+                    }
+                    if iCloudFolderStatus != .localDefault {
+                        Button("恢复默认本地磁盘", role: .destructive) {
+                            LCICloudStorageConfig.clearGlobalFolder()
+                            iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
+                        }
+                    }
+                } header: {
+                    Text("模拟 iCloud 文件存储")
+                } footer: {
+                    Text("默认存储在应用容器本地磁盘内；也可选择「文件」App 中的 iCloud Drive 文件夹作为底层目录以实现跨设备同步。LC1 / LC2 需各自授权一次。")
+                }
+
+                Section {
                     if sharedModel.multiLCStatus != 2 {
                         NavigationLink {
                             LCStorageManagementView()
@@ -492,6 +530,17 @@ struct LCSettingsView: View {
             }, onDismiss: {
                 certificateImportFileAlert.close(result: nil)
             })
+            .fileImporter(isPresented: $choosingICloudFolder, allowedContentTypes: [.folder]) { result in
+                do {
+                    let url = try result.get()
+                    _ = try LCICloudStorageConfig.saveGlobalFolder(url: url)
+                    iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
+                } catch {
+                    errorInfo = error.localizedDescription
+                    errorShow = true
+                    iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
+                }
+            }
             .textFieldAlert(
                 isPresented: $certificateImportPasswordAlert.show,
                 title: "lc.settings.importCertificateInputPassword".loc,
@@ -508,6 +557,7 @@ struct LCSettingsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear() {
+            iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil

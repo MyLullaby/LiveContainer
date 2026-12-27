@@ -302,6 +302,14 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
         return @"Unable to install LC keychain hooks for the guest extension.";
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
+    {
+        NSString *parentBundleId = [NSBundle bundleWithPath:appPath].bundleIdentifier ?: lcGuestAppId;
+        const char *envICloudRoot = getenv("LC_ICLOUD_ROOT_PATH");
+        NSURL *externalICloudURL = (envICloudRoot && envICloudRoot[0] != '\0')
+            ? [NSURL fileURLWithPath:@(envICloudRoot) isDirectory:YES]
+            : nil;
+        LCICloudStorageHooksInit(parentBundleId, guestAppInfo, request[@"parentContainerPath"] ?: homePath, nil, externalICloudURL, externalICloudURL != nil);
+    }
     LCPluginPathRedirectInit(appPath ?: bundlePath);
     NSURLSCGuestHooksInit();
     GuestExtensionHooksInit();
@@ -655,6 +663,42 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
         if (timingEnabled) keychainDuration = NSProcessInfo.processInfo.systemUptime - keychainStart;
         NSFMGuestHooksInit(isLiveProcess ? @(getenv("LP_HOME_PATH")) : docPath.stringByDeletingLastPathComponent, newHomePath);
+        {
+            NSURL *externalICloudURL = nil;
+            BOOL isExternalICloud = NO;
+            if (isLiveProcess) {
+                const char *envICloudRoot = getenv("LC_ICLOUD_ROOT_PATH");
+                if (envICloudRoot && envICloudRoot[0] != '\0') {
+                    externalICloudURL = [NSURL fileURLWithPath:@(envICloudRoot) isDirectory:YES];
+                    isExternalICloud = YES;
+                }
+            } else {
+                NSString *mode = [guestContainerInfo[@"iCloudStorageMode"] isKindOfClass:NSString.class]
+                    ? guestContainerInfo[@"iCloudStorageMode"]
+                    : @"global";
+                BOOL isolated = [guestContainerInfo[@"isolateAppGroup"] boolValue];
+                NSData *iCloudBookmark = nil;
+                if ([mode isEqualToString:@"custom"]) {
+                    if (dataUUID.length > 0) {
+                        iCloudBookmark = [lcUserDefaults dataForKey:[@"LCICloudContainerBookmark." stringByAppendingString:dataUUID]];
+                    }
+                } else if (![mode isEqualToString:@"local"] && !isolated) {
+                    iCloudBookmark = [lcUserDefaults dataForKey:@"LCICloudStorageBookmark"];
+                }
+                if ([iCloudBookmark isKindOfClass:NSData.class] && iCloudBookmark.length > 0) {
+                    BOOL stale = NO;
+                    NSError *bmError = nil;
+                    NSURL *resolved = [NSURL URLByResolvingBookmarkData:iCloudBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:&bmError];
+                    if (resolved && [resolved startAccessingSecurityScopedResource]) {
+                        externalICloudURL = resolved;
+                        isExternalICloud = YES;
+                    } else {
+                        LCDebugLog(@"iCloud", @"failed to resolve iCloud bookmark (mode=%@): %@", mode, bmError.localizedDescription ?: @"access denied");
+                    }
+                }
+            }
+            LCICloudStorageHooksInit(lcGuestAppId, guestAppInfo, newHomePath, dataUUID, externalICloudURL, isExternalICloud);
+        }
         LCPluginPathRedirectInit(bundlePath);
         initDead10ccFix();
     }

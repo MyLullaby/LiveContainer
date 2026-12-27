@@ -489,7 +489,6 @@ static _Atomic BOOL g_storageFreeExplicitlySet = NO;
 static NSString *g_spoofedStorageCapacityGB = nil;
 static NSString *g_spoofedStorageFreeGB = nil;
 static _Atomic BOOL g_canvasFingerprintProtectionEnabled = NO;
-static _Atomic BOOL g_iCloudPrivacyProtectionEnabled = YES;
 static _Atomic BOOL g_siriPrivacyProtectionEnabled = NO;
 static NSString *g_customUserAgent = nil;
 static _Atomic BOOL g_userAgentSpoofingEnabled = NO;
@@ -602,7 +601,6 @@ static BOOL (*orig_ASIdentifierManager_isAdvertisingTrackingEnabled)(id self, SE
 
 static NSTimeInterval (*orig_NSProcessInfo_systemUptime)(id self, SEL _cmd) = NULL;
 
-static id (*orig_NSFileManager_ubiquityIdentityToken)(id self, SEL _cmd) = NULL;
 static NSData *(*orig_NSFileManager_contentsAtPath)(id self, SEL _cmd, NSString *path) = NULL;
 static NSDictionary *(*orig_NSFileManager_attributesOfFileSystemForPath)(id self, SEL _cmd, NSString *path, NSError **error) = NULL;
 static NSDictionary *(*orig_NSFileManager_attributesOfItemAtPath_error)(id self, SEL _cmd, NSString *path, NSError **error) = NULL;
@@ -3579,14 +3577,6 @@ static BOOL hook_ASIdentifierManager_isAdvertisingTrackingEnabled(id self, SEL _
     return NO;
 }
 
-static id hook_NSFileManager_ubiquityIdentityToken(id self, SEL _cmd) {
-    if (LCDeviceSpoofingIsActive() && g_iCloudPrivacyProtectionEnabled) {
-        return nil;
-    }
-    if (orig_NSFileManager_ubiquityIdentityToken) return orig_NSFileManager_ubiquityIdentityToken(self, _cmd);
-    return nil;
-}
-
 static NSData *hook_NSFileManager_contentsAtPath(id self, SEL _cmd, NSString *path) {
     NSData *data = orig_NSFileManager_contentsAtPath ? orig_NSFileManager_contentsAtPath(self, _cmd, path) : nil;
     if (!LCPathIsSystemVersionPlist(path)) {
@@ -5866,12 +5856,6 @@ void LCSetCanvasFingerprintProtectionEnabled(BOOL enabled) {
 }
 BOOL LCIsCanvasFingerprintProtectionEnabled(void) { return g_canvasFingerprintProtectionEnabled; }
 
-void LCSetICloudPrivacyProtectionEnabled(BOOL enabled) {
-    LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD();
-    g_iCloudPrivacyProtectionEnabled = enabled;
-}
-BOOL LCIsICloudPrivacyProtectionEnabled(void) { return g_iCloudPrivacyProtectionEnabled; }
-
 void LCSetSiriPrivacyProtectionEnabled(BOOL enabled) {
     LC_DEVICE_SPOOFING_CONFIG_MUTATION_GUARD();
     g_siriPrivacyProtectionEnabled = enabled;
@@ -6129,7 +6113,6 @@ void DeviceSpoofingGuestHooksInit(void) {
         LCInstallInstanceHook(asIdManagerClass, @selector(isAdvertisingTrackingEnabled), (IMP)hook_ASIdentifierManager_isAdvertisingTrackingEnabled, (IMP *)&orig_ASIdentifierManager_isAdvertisingTrackingEnabled);
 
         Class fileManagerClass = objc_getClass("NSFileManager");
-        LCInstallInstanceHook(fileManagerClass, @selector(ubiquityIdentityToken), (IMP)hook_NSFileManager_ubiquityIdentityToken, (IMP *)&orig_NSFileManager_ubiquityIdentityToken);
         LCInstallInstanceHook(fileManagerClass, @selector(contentsAtPath:), (IMP)hook_NSFileManager_contentsAtPath, (IMP *)&orig_NSFileManager_contentsAtPath);
 
         Class carrierClass = objc_getClass("CTCarrier");

@@ -28,6 +28,7 @@
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic, readwrite) BOOL maintenanceStopRequested;
+@property(nonatomic) NSURL *accessedICloudURL;
 @end
 
 @implementation AppSceneViewController
@@ -104,6 +105,63 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
                 [bookmarks addObject:containerBookmark];
             }
             [bookmarks addObject:[tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+        }
+    }
+
+    // Resolve optional simulated iCloud external folder bookmark and pass a transferable bookmark to LiveProcess.
+    if (dataUUID.length > 0) {
+        NSURL *containerInfoURL = nil;
+        NSURL *accessedExternalContainerURL = nil;
+        NSArray<NSDictionary *> *containers = [appInfo[@"LCContainers"] isKindOfClass:NSArray.class] ? appInfo[@"LCContainers"] : nil;
+        for (NSDictionary *container in containers) {
+            if (![container isKindOfClass:NSDictionary.class]) continue;
+            if (![container[@"folderName"] isEqualToString:dataUUID]) continue;
+            NSData *bmData = container[@"bookmarkData"];
+            if ([bmData isKindOfClass:NSData.class] && bmData.length > 0) {
+                BOOL stale = NO;
+                NSURL *resolved = [NSURL URLByResolvingBookmarkData:bmData options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+                if (resolved && [resolved startAccessingSecurityScopedResource]) {
+                    accessedExternalContainerURL = resolved;
+                    containerInfoURL = [resolved URLByAppendingPathComponent:@"LCContainerInfo.plist"];
+                }
+            }
+            break;
+        }
+        if (!containerInfoURL) {
+            if (isSharedApp) {
+                NSURL *groupURL = [LCSharedUtils appGroupPath];
+                if (groupURL) {
+                    containerInfoURL = [groupURL URLByAppendingPathComponent:[NSString stringWithFormat:@"LiveContainer/Data/Application/%@/LCContainerInfo.plist", dataUUID]];
+                }
+            } else {
+                containerInfoURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@/LCContainerInfo.plist", dataUUID]];
+            }
+        }
+        NSDictionary *containerInfo = containerInfoURL ? [NSDictionary dictionaryWithContentsOfURL:containerInfoURL] : nil;
+        if (accessedExternalContainerURL) {
+            [accessedExternalContainerURL stopAccessingSecurityScopedResource];
+        }
+        NSString *mode = [containerInfo[@"iCloudStorageMode"] isKindOfClass:NSString.class]
+            ? containerInfo[@"iCloudStorageMode"]
+            : @"global";
+        BOOL isolated = [containerInfo[@"isolateAppGroup"] boolValue];
+        NSData *savedICloudBookmark = nil;
+        if ([mode isEqualToString:@"custom"]) {
+            savedICloudBookmark = [NSUserDefaults.standardUserDefaults dataForKey:[@"LCICloudContainerBookmark." stringByAppendingString:dataUUID]];
+        } else if (![mode isEqualToString:@"local"] && !isolated) {
+            savedICloudBookmark = [NSUserDefaults.standardUserDefaults dataForKey:@"LCICloudStorageBookmark"];
+        }
+        if ([savedICloudBookmark isKindOfClass:NSData.class] && savedICloudBookmark.length > 0) {
+            BOOL stale = NO;
+            NSURL *iCloudURL = [NSURL URLByResolvingBookmarkData:savedICloudBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+            if (iCloudURL && [iCloudURL startAccessingSecurityScopedResource]) {
+                self.accessedICloudURL = iCloudURL;
+                NSError *bmErr = nil;
+                NSData *transferableBookmark = [iCloudURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:nil relativeToURL:nil error:&bmErr];
+                if (transferableBookmark) {
+                    userInfo[@"iCloudBookmark"] = transferableBookmark;
+                }
+            }
         }
     }
     item.userInfo = userInfo;
@@ -369,6 +427,10 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.accessedICloudURL) {
+            [self.accessedICloudURL stopAccessingSecurityScopedResource];
+            self.accessedICloudURL = nil;
+        }
         if ([LCAppSceneControllers objectForKey:self.dataUUID] == self) {
             [LCAppSceneControllers removeObjectForKey:self.dataUUID];
         }
@@ -445,6 +507,13 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
 
 - (BOOL)usesHostingControllerAPI {
     return _hostingController != nil;
+}
+
+- (void)dealloc {
+    if (_accessedICloudURL) {
+        [_accessedICloudURL stopAccessingSecurityScopedResource];
+        _accessedICloudURL = nil;
+    }
 }
 
 @end

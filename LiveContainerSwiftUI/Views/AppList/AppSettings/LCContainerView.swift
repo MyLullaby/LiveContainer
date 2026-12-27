@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 protocol LCContainerViewDelegate {
     func unbindContainer(container: LCContainer)
@@ -40,6 +41,8 @@ struct LCContainerView : View {
     @State private var errorInfo = ""
     @State private var successShow = false
     @State private var successInfo = ""
+    @State private var choosingCustomICloudFolder = false
+    @State private var customICloudStatus: LCICloudStorageConfig.FolderStatus = .localDefault
     
     init(container: LCContainer, uiDefaultDataFolder : Binding<String?>, delegate: LCContainerViewDelegate) {
         self._container = ObservedObject(initialValue: container)
@@ -183,6 +186,51 @@ struct LCContainerView : View {
                     }
                 } footer: {
                     Text("按当前容器独立伪装 IDFA 及运行指纹，配合随机 IDFV 与独立模拟钥匙串实现多账号防关联隔离。")
+                }
+
+                Section {
+                    Picker("存储方式", selection: $container.iCloudStorageMode) {
+                        Text("跟随全局设置").tag("global")
+                        Text("仅本地磁盘").tag("local")
+                        Text("独立外部文件夹").tag("custom")
+                    }
+                    .onChange(of: container.iCloudStorageMode) { _ in
+                        saveContainer()
+                    }
+                    if container.iCloudStorageMode == "custom" {
+                        HStack {
+                            Text("文件夹")
+                            Spacer()
+                            switch customICloudStatus {
+                            case .localDefault:
+                                Text("未设置（暂用本地磁盘）")
+                                    .foregroundStyle(.secondary)
+                            case .authorized(let name):
+                                Text(name)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            case .staleOrUnavailable(let name):
+                                Text("已失效（\(name)），请重新选择")
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        Button("选择文件夹（支持 iCloud Drive）") {
+                            choosingCustomICloudFolder = true
+                        }
+                        if customICloudStatus != .localDefault {
+                            Button("清除文件夹授权", role: .destructive) {
+                                LCICloudStorageConfig.clearContainerFolder(folderName: container.folderName)
+                                customICloudStatus = LCICloudStorageConfig.containerStatus(folderName: container.folderName)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("模拟 iCloud 存储")
+                } footer: {
+                    Text("可按容器独立隔离或绑定不同的外部文件夹（支持 iCloud Drive）；在 LC1 与 LC2 中需分别授权一次。")
                 }
 
                 Section {
@@ -330,9 +378,21 @@ struct LCContainerView : View {
             if let spoofedIDFV = container.spoofedIdentifier {
                 typingIDFV = spoofedIDFV
             }
+            customICloudStatus = LCICloudStorageConfig.containerStatus(folderName: container.folderName)
             settingsBundle = delegate.getSettingsBundle()
             runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName)
             inUse = runningLC != nil
+        }
+        .fileImporter(isPresented: $choosingCustomICloudFolder, allowedContentTypes: [.folder]) { result in
+            do {
+                let url = try result.get()
+                _ = try LCICloudStorageConfig.saveContainerFolder(folderName: container.folderName, url: url)
+                customICloudStatus = LCICloudStorageConfig.containerStatus(folderName: container.folderName)
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+                customICloudStatus = LCICloudStorageConfig.containerStatus(folderName: container.folderName)
+            }
         }
         
     }
@@ -400,6 +460,7 @@ struct LCContainerView : View {
             return
         }
         
+        LCICloudStorageConfig.clearContainerFolder(folderName: container.folderName)
         dismiss()
         delegate.unbindContainer(container: container)
     }
@@ -411,6 +472,7 @@ struct LCContainerView : View {
             return
         }
         
+        LCICloudStorageConfig.clearContainerFolder(folderName: container.folderName)
         dismiss()
         delegate.unbindContainer(container: container)
     }

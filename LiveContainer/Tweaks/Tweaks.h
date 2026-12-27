@@ -22,6 +22,7 @@ NSURL *LCManagedKeychainActiveDirectory(void);
 void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVersion);
 void LCPatchGuestMachOHeaderInMemory(void);
 void NSFMGuestHooksInit(NSString *hostHome, NSString *guestHome);
+void LCICloudStorageHooksInit(NSString *guestBundleId, NSDictionary *guestAppInfo, NSString *guestHome, NSString *dataUUID, NSURL *externalRootURL, BOOL isExternalBacking);
 void LCRestoreHostCookies(NSString *library);
 void NSFMGuestExtensionHooksInit(NSString *parentContainerPath);
 void NSURLSCGuestHooksInit(void);

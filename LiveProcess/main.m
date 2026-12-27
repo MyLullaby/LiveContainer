@@ -78,6 +78,20 @@ int LiveProcessMain(int argc, char *argv[]) {
         bookmarkedUrls[i] = [NSURL URLByResolvingBookmarkData:bookmarks[i] options:0 relativeToURL:nil bookmarkDataIsStale:&isStale error:&error];
         access = [bookmarkedUrls[i] startAccessingSecurityScopedResource];
     }
+
+    static NSURL *retainedICloudURL = nil;
+    NSData *iCloudBookmark = [appInfo[@"iCloudBookmark"] isKindOfClass:NSData.class] ? appInfo[@"iCloudBookmark"] : nil;
+    if (iCloudBookmark.length > 0) {
+        BOOL isStale = NO;
+        NSError *iCloudError = nil;
+        NSURL *iCloudURL = [NSURL URLByResolvingBookmarkData:iCloudBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&isStale error:&iCloudError];
+        if (iCloudURL && [iCloudURL startAccessingSecurityScopedResource]) {
+            retainedICloudURL = iCloudURL;
+            setenv("LC_ICLOUD_ROOT_PATH", iCloudURL.path.fileSystemRepresentation, 1);
+        } else {
+            NSLog(@"[LiveProcess] Failed to resolve iCloud bookmark: %@", iCloudError.localizedDescription ?: @"access denied");
+        }
+    }
     
     if ([appInfo[@"selected"] isEqualToString:@"builtinSideStore"]) {
         if(access && bookmarkedUrls.count > 0) {

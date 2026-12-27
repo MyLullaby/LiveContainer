@@ -117,8 +117,6 @@ void NUDGuestHooksInit(void) {
     // 处理CKDatabase（实例方法）
     swizzle(CKDatabase.class, @selector(fetchRecordWithID:completionHandler:), @selector(hook_fetchRecordWithID:completionHandler:));
     swizzle(CKDatabase.class, @selector(performQuery:inZoneWithID:completionHandler:), @selector(hook_performQuery:inZoneWithID:completionHandler:));
-    // 阻止iCloud文件同步
-    swizzle(NSFileManager.class, @selector(ubiquityIdentityToken), @selector(hook_ubiquityIdentityToken));
     // 处理Siri（类方法需要使用 swizzleClassMethod）
     swizzleClassMethod(INPreferences.class, @selector(requestSiriAuthorization:),@selector(hook_requestSiriAuthorization:));
     swizzleClassMethod(INPreferences.class, @selector(siriAuthorizationStatus),@selector(hook_siriAuthorizationStatus));
@@ -228,13 +226,6 @@ bool isAppleIdentifier(NSString* identifier) {
                                          userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}];
         completion(CKApplicationPermissionStatusDenied, error);
     }
-}
-@end
-
-@implementation NSFileManager (hook)
-// 阻止文件令牌获取访问
-- (id)hook_ubiquityIdentityToken {
-    return nil; // 返回nil阻止文件同步
 }
 @end
 
