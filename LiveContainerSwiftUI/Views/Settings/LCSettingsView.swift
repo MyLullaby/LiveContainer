@@ -362,6 +362,9 @@ struct LCSettingsView: View {
                             iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
                         }
                     }
+                    NavigationLink("CloudKit 调用日志") {
+                        LCCloudKitLogView()
+                    }
                 } header: {
                     Text("模拟 iCloud 文件存储")
                 } footer: {

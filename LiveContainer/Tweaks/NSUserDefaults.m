@@ -114,9 +114,13 @@ void NUDGuestHooksInit(void) {
     swizzle(CKContainer.class, @selector(accountStatusWithCompletionHandler:), @selector(hook_accountStatusWithCompletionHandler:));
     swizzle(CKContainer.class, @selector(fetchUserRecordIDWithCompletionHandler:), @selector(hook_fetchUserRecordIDWithCompletionHandler:));
     swizzle(CKContainer.class, @selector(requestApplicationPermission:completionHandler:), @selector(hook_requestApplicationPermission:completionHandler:));
+    swizzle(CKContainer.class, @selector(addOperation:), @selector(hook_addOperation:));
     // 处理CKDatabase（实例方法）
     swizzle(CKDatabase.class, @selector(fetchRecordWithID:completionHandler:), @selector(hook_fetchRecordWithID:completionHandler:));
     swizzle(CKDatabase.class, @selector(performQuery:inZoneWithID:completionHandler:), @selector(hook_performQuery:inZoneWithID:completionHandler:));
+    swizzle(CKDatabase.class, @selector(saveRecord:completionHandler:), @selector(hook_saveRecord:completionHandler:));
+    swizzle(CKDatabase.class, @selector(deleteRecordWithID:completionHandler:), @selector(hook_deleteRecordWithID:completionHandler:));
+    swizzle(CKDatabase.class, @selector(addOperation:), @selector(hook_addOperation:));
     // 处理Siri（类方法需要使用 swizzleClassMethod）
     swizzleClassMethod(INPreferences.class, @selector(requestSiriAuthorization:),@selector(hook_requestSiriAuthorization:));
     swizzleClassMethod(INPreferences.class, @selector(siriAuthorizationStatus),@selector(hook_siriAuthorizationStatus));
@@ -193,22 +197,24 @@ bool isAppleIdentifier(NSString* identifier) {
 
 @implementation CKContainer (hook)
 - (void)hook_accountStatusWithCompletionHandler:(void (^)(CKAccountStatus, NSError *))completionHandler {
-    NSLog(@"Swizzled accountStatusWithCompletionHandler, denying iCloud access");
+    LCCloudKitLogMessage(@"CKContainer.accountStatus", nil);
     if (completionHandler) {
         // 返回无账户状态，模拟 iCloud 不可用
         completionHandler(CKAccountStatusNoAccount, [NSError errorWithDomain:@"CloudKit" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}]);
     }
 }
 + (CKContainer *)hook_defaultContainer {
-    NSLog(@"Swizzled swizzled_defaultContainer, denying iCloud access");
+    LCCloudKitLogMessage(@"CKContainer.defaultContainer", nil);
     return nil;
 }
 + (CKContainer *)hook_containerWithIdentifier:(NSString *)containerIdentifier {
-    NSLog(@"Swizzled swizzled_containerWithIdentifier, denying iCloud access");
+    LCCloudKitLogMessage(@"CKContainer.containerWithIdentifier",
+                         containerIdentifier.length ? [NSString stringWithFormat:@"id=%@", containerIdentifier] : @"id=(empty)");
     return nil;
 }
 // 阻止用户获取令牌
 - (void)hook_fetchUserRecordIDWithCompletionHandler:(void (^)(CKRecordID *recordID, NSError *error))completionHandler {
+    LCCloudKitLogMessage(@"CKContainer.fetchUserRecordID", nil);
     // 返回虚假信息
     if (completionHandler) {
         NSError *error = [NSError errorWithDomain:CKErrorDomain
@@ -219,6 +225,7 @@ bool isAppleIdentifier(NSString* identifier) {
 }
 // 阻止权限检查
 - (void)hook_requestApplicationPermission:(CKApplicationPermissions)permission completionHandler:(void (^)(CKApplicationPermissionStatus status, NSError *error))completion {
+    LCCloudKitLogMessage(@"CKContainer.requestApplicationPermission", [NSString stringWithFormat:@"perm=%lu", (unsigned long)permission]);
     // 总是返回无权限状态
     if (completion) {
         NSError *error = [NSError errorWithDomain:CKErrorDomain
@@ -226,6 +233,9 @@ bool isAppleIdentifier(NSString* identifier) {
                                          userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}];
         completion(CKApplicationPermissionStatusDenied, error);
     }
+}
+- (void)hook_addOperation:(CKOperation *)operation {
+    LCCloudKitLogMessage(@"CKContainer.addOperation", operation ? [NSString stringWithFormat:@"op=%@", NSStringFromClass(operation.class)] : nil);
 }
 @end
 
@@ -254,6 +264,7 @@ bool isAppleIdentifier(NSString* identifier) {
 
 @implementation CKDatabase (hook)
 - (void)hook_fetchRecordWithID:(CKRecordID *)recordID completionHandler:(void (NS_SWIFT_SENDABLE ^)(CKRecord * _Nullable record, NSError * _Nullable error))completionHandler {
+    LCCloudKitLogMessage(@"CKDatabase.fetchRecord", recordID.recordName.length ? [NSString stringWithFormat:@"record=%@", recordID.recordName] : nil);
     if (completionHandler) {
         NSError *error = [NSError errorWithDomain:CKErrorDomain
                                              code:CKErrorPermissionFailure
@@ -262,12 +273,41 @@ bool isAppleIdentifier(NSString* identifier) {
     }
 }
 - (void)hook_performQuery:(CKQuery *)query inZoneWithID:(nullable CKRecordZoneID *)zoneID completionHandler:(void (NS_SWIFT_SENDABLE ^)(NSArray<CKRecord *> * _Nullable results, NSError * _Nullable error))completionHandler {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (query.recordType.length > 0) {
+        [parts addObject:[NSString stringWithFormat:@"recordType=%@", query.recordType]];
+    }
+    if (zoneID.zoneName.length > 0) {
+        [parts addObject:[NSString stringWithFormat:@"zone=%@", zoneID.zoneName]];
+    }
+    LCCloudKitLogMessage(@"CKDatabase.performQuery", parts.count ? [parts componentsJoinedByString:@" "] : nil);
     if (completionHandler) {
         NSError *error = [NSError errorWithDomain:CKErrorDomain
                                              code:CKErrorPermissionFailure
                                          userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}];
         completionHandler(nil, error);
     }
+}
+- (void)hook_saveRecord:(CKRecord *)record completionHandler:(void (NS_SWIFT_SENDABLE ^)(CKRecord * _Nullable record, NSError * _Nullable error))completionHandler {
+    LCCloudKitLogMessage(@"CKDatabase.saveRecord", record.recordType.length ? [NSString stringWithFormat:@"recordType=%@", record.recordType] : nil);
+    if (completionHandler) {
+        NSError *error = [NSError errorWithDomain:CKErrorDomain
+                                             code:CKErrorPermissionFailure
+                                         userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}];
+        completionHandler(nil, error);
+    }
+}
+- (void)hook_deleteRecordWithID:(CKRecordID *)recordID completionHandler:(void (NS_SWIFT_SENDABLE ^)(CKRecordID * _Nullable recordID, NSError * _Nullable error))completionHandler {
+    LCCloudKitLogMessage(@"CKDatabase.deleteRecord", recordID.recordName.length ? [NSString stringWithFormat:@"record=%@", recordID.recordName] : nil);
+    if (completionHandler) {
+        NSError *error = [NSError errorWithDomain:CKErrorDomain
+                                             code:CKErrorPermissionFailure
+                                         userInfo:@{NSLocalizedDescriptionKey: @"iCloud access denied"}];
+        completionHandler(nil, error);
+    }
+}
+- (void)hook_addOperation:(CKDatabaseOperation *)operation {
+    LCCloudKitLogMessage(@"CKDatabase.addOperation", operation ? [NSString stringWithFormat:@"op=%@", NSStringFromClass(operation.class)] : nil);
 }
 @end
 

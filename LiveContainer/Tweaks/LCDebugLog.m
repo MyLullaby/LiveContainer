@@ -121,6 +121,8 @@ static void LCAppendLog(NSString *filename, NSString *category, NSString *messag
 + (BOOL)clearLogs { return LCClearLogs(@"debug.log"); }
 + (NSString *)readKeychainLogs { return LCReadLogs(@"keychain.log"); }
 + (BOOL)clearKeychainLogs { return LCClearLogs(@"keychain.log"); }
++ (NSString *)readCloudKitLogs { return LCReadLogs(@"cloudkit.log"); }
++ (BOOL)clearCloudKitLogs { return LCClearLogs(@"cloudkit.log"); }
 
 + (void)recordMessage:(NSString *)message category:(NSString *)category {
     LCDebugLog(category, @"%@", message);
@@ -140,4 +142,36 @@ void LCKeychainLogMessage(NSString *operation, NSString *itemClass, int status, 
     if (status == errSecSuccess || status == errSecItemNotFound || status == errSecDuplicateItem) return;
     LCAppendLog(@"keychain.log", @"LCKeychain",
                 [NSString stringWithFormat:@"op=%@ class=%@ status=%d reason=%@", operation, itemClass, status, reason], NO);
+}
+
+void LCCloudKitLogMessage(NSString *api, NSString * _Nullable detail) {
+    static NSMutableSet<NSString *> *seenKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        seenKeys = [NSMutableSet set];
+    });
+    NSString *key = [NSString stringWithFormat:@"%@|%@", api ?: @"", detail ?: @""];
+    @synchronized(seenKeys) {
+        if ([seenKeys containsObject:key] || seenKeys.count >= 256) {
+            return;
+        }
+        [seenKeys addObject:key];
+    }
+
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *displayName = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    [parts addObject:[NSString stringWithFormat:@"api=%@", api ?: @"unknown"]];
+    if ([displayName isKindOfClass:NSString.class] && displayName.length > 0) {
+        [parts addObject:[NSString stringWithFormat:@"app=%@", displayName]];
+    }
+    if (detail.length > 0) {
+        [parts addObject:detail];
+    }
+    [parts addObject:@"status=unsupported-blocked"];
+    NSString *message = [parts componentsJoinedByString:@" "];
+
+    LCAppendLog(@"cloudkit.log", @"CloudKit", message, NO);
+    LCDebugLog(@"CloudKit", @"%@", message);
+    NSLog(@"[LC][CloudKit] %@", message);
 }
