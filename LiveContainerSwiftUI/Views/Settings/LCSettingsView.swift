@@ -360,15 +360,13 @@ struct LCSettingsView: View {
                         Button("恢复默认本地磁盘", role: .destructive) {
                             LCICloudStorageConfig.clearGlobalFolder()
                             iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
+                            LCDebugLog.refreshICloudSyncFromHostDefaults()
                         }
-                    }
-                    NavigationLink("CloudKit 调用日志") {
-                        LCCloudKitLogView()
                     }
                 } header: {
                     Text("模拟 iCloud 文件存储")
                 } footer: {
-                    Text("默认存储在应用容器本地磁盘内；也可选择「文件」App 中的 iCloud Drive 文件夹作为底层目录以实现跨设备同步。LC1 / LC2 需各自授权一次。")
+                    Text("默认存储在应用容器本地磁盘内；也可选择「文件」App 中的 iCloud Drive 文件夹作为底层目录以实现跨设备同步，统一诊断日志也会自动同步至其中的 _LCLogs/ 目录。LC1 / LC2 需各自授权一次。")
                 }
 
                 Section {
@@ -384,7 +382,7 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.dataManagement".loc)
                     }
-                    NavigationLink("Debug 模式") { LCDebugView() }
+                    NavigationLink("诊断日志") { LCDebugView() }
                 }
                 
                 Section {
@@ -538,6 +536,7 @@ struct LCSettingsView: View {
                     let url = try result.get()
                     _ = try LCICloudStorageConfig.saveGlobalFolder(url: url)
                     iCloudFolderStatus = LCICloudStorageConfig.globalStatus()
+                    LCDebugLog.refreshICloudSyncFromHostDefaults()
                 } catch {
                     errorInfo = error.localizedDescription
                     errorShow = true

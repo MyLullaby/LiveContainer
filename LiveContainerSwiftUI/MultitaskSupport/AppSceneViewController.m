@@ -29,6 +29,7 @@
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic, readwrite) BOOL maintenanceStopRequested;
 @property(nonatomic) NSURL *accessedICloudURL;
+@property(nonatomic) NSURL *accessedLogICloudURL;
 @end
 
 @implementation AppSceneViewController
@@ -146,10 +147,12 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
             : @"global";
         BOOL isolated = [containerInfo[@"isolateAppGroup"] boolValue];
         NSData *savedICloudBookmark = nil;
+        BOOL usedGlobalICloudBookmark = NO;
         if ([mode isEqualToString:@"custom"]) {
             savedICloudBookmark = [NSUserDefaults.standardUserDefaults dataForKey:[@"LCICloudContainerBookmark." stringByAppendingString:dataUUID]];
         } else if (![mode isEqualToString:@"local"] && !isolated) {
             savedICloudBookmark = [NSUserDefaults.standardUserDefaults dataForKey:@"LCICloudStorageBookmark"];
+            usedGlobalICloudBookmark = YES;
         }
         if ([savedICloudBookmark isKindOfClass:NSData.class] && savedICloudBookmark.length > 0) {
             BOOL stale = NO;
@@ -160,6 +163,24 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
                 NSData *transferableBookmark = [iCloudURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:nil relativeToURL:nil error:&bmErr];
                 if (transferableBookmark) {
                     userInfo[@"iCloudBookmark"] = transferableBookmark;
+                    if (usedGlobalICloudBookmark) {
+                        userInfo[@"iCloudLogBookmark"] = transferableBookmark;
+                    }
+                }
+            }
+        }
+    }
+    if (!userInfo[@"iCloudLogBookmark"]) {
+        NSData *globalBookmark = [NSUserDefaults.standardUserDefaults dataForKey:@"LCICloudStorageBookmark"];
+        if ([globalBookmark isKindOfClass:NSData.class] && globalBookmark.length > 0) {
+            BOOL stale = NO;
+            NSURL *logURL = [NSURL URLByResolvingBookmarkData:globalBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+            if (logURL && [logURL startAccessingSecurityScopedResource]) {
+                self.accessedLogICloudURL = logURL;
+                NSError *bmErr = nil;
+                NSData *transferableLogBookmark = [logURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:nil relativeToURL:nil error:&bmErr];
+                if (transferableLogBookmark) {
+                    userInfo[@"iCloudLogBookmark"] = transferableLogBookmark;
                 }
             }
         }
@@ -431,6 +452,10 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
             [self.accessedICloudURL stopAccessingSecurityScopedResource];
             self.accessedICloudURL = nil;
         }
+        if (self.accessedLogICloudURL) {
+            [self.accessedLogICloudURL stopAccessingSecurityScopedResource];
+            self.accessedLogICloudURL = nil;
+        }
         if ([LCAppSceneControllers objectForKey:self.dataUUID] == self) {
             [LCAppSceneControllers removeObjectForKey:self.dataUUID];
         }
@@ -513,6 +538,10 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     if (_accessedICloudURL) {
         [_accessedICloudURL stopAccessingSecurityScopedResource];
         _accessedICloudURL = nil;
+    }
+    if (_accessedLogICloudURL) {
+        [_accessedLogICloudURL stopAccessingSecurityScopedResource];
+        _accessedLogICloudURL = nil;
     }
 }
 

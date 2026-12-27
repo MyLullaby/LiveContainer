@@ -17,6 +17,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
             NSLog("[LC] error:\(error)")
         }
         Task.detached {
+            LCDebugLog.refreshICloudSyncFromHostDefaults()
             await Self.initMiscellaneous()
         }
     }

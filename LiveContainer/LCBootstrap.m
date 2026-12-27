@@ -303,6 +303,10 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
     {
+        const char *envLogRoot = getenv("LC_ICLOUD_LOG_ROOT_PATH");
+        if (envLogRoot && envLogRoot[0] != '\0') {
+            [LCDebugLog configureICloudSyncRootURL:[NSURL fileURLWithPath:@(envLogRoot) isDirectory:YES]];
+        }
         NSString *parentBundleId = [NSBundle bundleWithPath:appPath].bundleIdentifier ?: lcGuestAppId;
         const char *envICloudRoot = getenv("LC_ICLOUD_ROOT_PATH");
         NSURL *externalICloudURL = (envICloudRoot && envICloudRoot[0] != '\0')
@@ -666,14 +670,23 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         {
             NSURL *externalICloudURL = nil;
             BOOL isExternalICloud = NO;
+            NSString *mode = @"global";
             if (isLiveProcess) {
                 const char *envICloudRoot = getenv("LC_ICLOUD_ROOT_PATH");
                 if (envICloudRoot && envICloudRoot[0] != '\0') {
                     externalICloudURL = [NSURL fileURLWithPath:@(envICloudRoot) isDirectory:YES];
                     isExternalICloud = YES;
                 }
+                const char *envLogRoot = getenv("LC_ICLOUD_LOG_ROOT_PATH");
+                if (!envLogRoot || envLogRoot[0] == '\0') {
+                    envLogRoot = getenv("LC_ICLOUD_ROOT_PATH");
+                }
+                NSURL *logICloudURL = (envLogRoot && envLogRoot[0] != '\0')
+                    ? [NSURL fileURLWithPath:@(envLogRoot) isDirectory:YES]
+                    : nil;
+                [LCDebugLog configureICloudSyncRootURL:logICloudURL];
             } else {
-                NSString *mode = [guestContainerInfo[@"iCloudStorageMode"] isKindOfClass:NSString.class]
+                mode = [guestContainerInfo[@"iCloudStorageMode"] isKindOfClass:NSString.class]
                     ? guestContainerInfo[@"iCloudStorageMode"]
                     : @"global";
                 BOOL isolated = [guestContainerInfo[@"isolateAppGroup"] boolValue];
@@ -696,6 +709,22 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
                         LCDebugLog(@"iCloud", @"failed to resolve iCloud bookmark (mode=%@): %@", mode, bmError.localizedDescription ?: @"access denied");
                     }
                 }
+                NSURL *logICloudURL = nil;
+                if (isExternalICloud && ![mode isEqualToString:@"custom"]) {
+                    logICloudURL = externalICloudURL;
+                } else {
+                    NSData *globalBookmark = [lcUserDefaults dataForKey:@"LCICloudStorageBookmark"];
+                    if ([globalBookmark isKindOfClass:NSData.class] && globalBookmark.length > 0) {
+                        BOOL stale = NO;
+                        NSURL *resolved = [NSURL URLByResolvingBookmarkData:globalBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+                        if (resolved && [resolved startAccessingSecurityScopedResource]) {
+                            static NSURL *retainedLogICloudURL = nil;
+                            retainedLogICloudURL = resolved;
+                            logICloudURL = resolved;
+                        }
+                    }
+                }
+                [LCDebugLog configureICloudSyncRootURL:logICloudURL];
             }
             LCICloudStorageHooksInit(lcGuestAppId, guestAppInfo, newHomePath, dataUUID, externalICloudURL, isExternalICloud);
         }

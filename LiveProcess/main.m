@@ -10,6 +10,7 @@
 #import <mach-o/dyld.h>
 #import "../LiveContainer/utils.h"
 #import "../LiveContainer/Tweaks/Tweaks.h"
+#import "../LiveContainer/Tweaks/LCDebugLog.h"
 #import "../SideStoreSupport/XPCServer.h"
 #import "../LiveContainer/LivePlugInSupport/PrivateXPC.h"
 #import "../LiveContainer/LivePlugInSupport/LivePlugInServer.h"
@@ -90,6 +91,26 @@ int LiveProcessMain(int argc, char *argv[]) {
             setenv("LC_ICLOUD_ROOT_PATH", iCloudURL.path.fileSystemRepresentation, 1);
         } else {
             NSLog(@"[LiveProcess] Failed to resolve iCloud bookmark: %@", iCloudError.localizedDescription ?: @"access denied");
+        }
+    }
+
+    static NSURL *retainedLogICloudURL = nil;
+    NSData *iCloudLogBookmark = [appInfo[@"iCloudLogBookmark"] isKindOfClass:NSData.class] ? appInfo[@"iCloudLogBookmark"] : nil;
+    if (iCloudLogBookmark.length > 0) {
+        if (retainedICloudURL && iCloudBookmark && [iCloudLogBookmark isEqualToData:iCloudBookmark]) {
+            setenv("LC_ICLOUD_LOG_ROOT_PATH", retainedICloudURL.path.fileSystemRepresentation, 1);
+            [LCDebugLog configureICloudSyncRootURL:retainedICloudURL];
+        } else {
+            BOOL isStale = NO;
+            NSError *logError = nil;
+            NSURL *logURL = [NSURL URLByResolvingBookmarkData:iCloudLogBookmark options:0 relativeToURL:nil bookmarkDataIsStale:&isStale error:&logError];
+            if (logURL && [logURL startAccessingSecurityScopedResource]) {
+                retainedLogICloudURL = logURL;
+                setenv("LC_ICLOUD_LOG_ROOT_PATH", logURL.path.fileSystemRepresentation, 1);
+                [LCDebugLog configureICloudSyncRootURL:logURL];
+            } else {
+                NSLog(@"[LiveProcess] Failed to resolve iCloud log bookmark: %@", logError.localizedDescription ?: @"access denied");
+            }
         }
     }
     

@@ -164,6 +164,20 @@ struct LCTabView: View {
             NSLog("[LC][RTL] onOpenURL fired: %@", url.absoluteString)
             dispatchURL(url: url)
         }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .active:
+                Task.detached {
+                    LCDebugLog.refreshICloudSyncFromHostDefaults()
+                }
+            case .inactive, .background:
+                Task.detached {
+                    try? LCDebugLog.syncToICloudNow()
+                }
+            @unknown default:
+                break
+            }
+        }
     }
     
     func dispatchURL(url: URL) {
@@ -251,6 +265,7 @@ struct LCTabView: View {
         guard let errorStr else {
             return
         }
+        LCDebugLog.record("launch-error: \(errorStr)", category: "Crash")
         UserDefaults.standard.removeObject(forKey: "error")
         errorInfo = errorStr
         crashReportShow = true
