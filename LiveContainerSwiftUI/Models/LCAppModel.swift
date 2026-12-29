@@ -108,6 +108,11 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.orientationLock = uiOrientationLock
         }
     }
+    @Published var uiPreferMinimalWindowControls: Bool {
+        didSet {
+            appInfo.preferMinimalWindowControls = uiPreferMinimalWindowControls
+        }
+    }
     @Published var uiLocationPermissionDenied : Bool {
         didSet {
             appInfo.locationPermissionDenied = uiLocationPermissionDenied
@@ -213,6 +218,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiTweakFolder = appInfo.tweakFolder
         self.uiDoSymlinkInbox = appInfo.doSymlinkInbox
         self.uiOrientationLock = appInfo.orientationLock
+        self.uiPreferMinimalWindowControls = appInfo.preferMinimalWindowControls
         self.uiLocationPermissionDenied = appInfo.locationPermissionDenied
         self.uiIsMultitaskModeSpecificed = appInfo.multitaskSpecified
         self.uiUseLCBundleId = appInfo.doUseLCBundleId
@@ -395,7 +401,7 @@ class LCAppModel: ObservableObject, Hashable {
         if jitNeeded {
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
+                    LCUtils.launchMultitaskGuestApp(appInfo.displayName(), preferMinimalWindowControls: appInfo.preferMinimalWindowControls) { pidNumber, error in
                         if let error {
                             continuation.resume(throwing: error)
                             return
@@ -423,7 +429,7 @@ class LCAppModel: ObservableObject, Hashable {
                 }
             }
         } else if multitask, #available(iOS 16.0, *) {
-            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
+            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName(), preferMinimalWindowControls: appInfo.preferMinimalWindowControls)
         } else {
             if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
                 let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
@@ -693,6 +699,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.selectedLanguage = fromApp.appInfo.selectedLanguage
 
         toAppInfo.orientationLock = fromApp.appInfo.orientationLock
+        toAppInfo.preferMinimalWindowControls = fromApp.appInfo.preferMinimalWindowControls
         toAppInfo.locationPermissionRequested = fromApp.appInfo.locationPermissionRequested
         toAppInfo.locationPermissionDenied = fromApp.appInfo.locationPermissionDenied
         toAppInfo.dontInjectTweakLoader = fromApp.appInfo.dontInjectTweakLoader

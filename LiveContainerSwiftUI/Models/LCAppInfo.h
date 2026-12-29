@@ -34,6 +34,7 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property bool useLCKeychain;
 @property bool dontInjectTweakLoader;
 @property LCOrientationLock orientationLock;
+@property bool preferMinimalWindowControls;
 @property bool locationPermissionRequested;
 @property bool locationPermissionDenied;
 @property MultitaskSpecified multitaskSpecified;

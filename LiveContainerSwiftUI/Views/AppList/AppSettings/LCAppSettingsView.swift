@@ -340,6 +340,16 @@ struct LCAppSettingsView: View {
                     Toggle(isOn: $model.uiFixBackgroundTaskIdentifiers) {
                         Text("lc.appSettings.fixBackgroundTaskIdentifiers".loc)
                     }
+                    if UIDevice.current.userInterfaceIdiom == .pad, !ProcessInfo.processInfo.isiOSAppOnMac {
+                        Toggle(isOn: $model.uiPreferMinimalWindowControls) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("lc.appSettings.preferMinimalWindowControls".loc)
+                                Text("lc.appSettings.preferMinimalWindowControlsDesc".loc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
                 Toggle(isOn: $model.uiUseLCBundleId) {
                     Text("lc.appSettings.useLCBundleId".loc)

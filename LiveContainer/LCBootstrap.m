@@ -650,6 +650,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     LCGuestURLRouterInit();
     LCBackgroundTasksGuestHooksInit();
     LCOrientationLockHooksInit();
+    // LiveProcess content is hosted inside a window owned by LC.
+    if (!isLiveProcess && [guestAppInfo[@"LCPreferMinimalWindowControls"] ?: @YES boolValue]) {
+        LCWindowingControlHooksInit();
+    }
     NSTimeInterval locationStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
     LCLocationGateHooksInit();
     NSTimeInterval locationEnd = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;

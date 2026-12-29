@@ -7045,6 +7045,52 @@
         }
       }
     },
+    "lc.appSettings.preferMinimalWindowControls" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move iPad Window Controls to the Top"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPad 窗口按钮置顶"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPad 視窗按鈕置頂"
+          }
+        }
+      }
+    },
+    "lc.appSettings.preferMinimalWindowControlsDesc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move the three dots up to keep the Back button clear. Turn off to let the app and iPadOS choose their position. Restart this app to apply changes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上移左上角的三个点，避免遮挡返回键。关闭后由应用和系统决定位置。重启此应用后生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將左上角的三個點上移，避免遮住返回鍵。關閉後由 App 和系統決定位置。重新啟動此 App 後生效。"
+          }
+        }
+      }
+    },
     "lc.appSettings.fixes" : {
       "extractionState" : "manual",
       "localizations" : {

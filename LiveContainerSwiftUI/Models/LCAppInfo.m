@@ -912,6 +912,15 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     [self save];
 }
 
+- (bool)preferMinimalWindowControls {
+    return [_info[@"LCPreferMinimalWindowControls"] ?: @YES boolValue];
+}
+
+- (void)setPreferMinimalWindowControls:(bool)enabled {
+    _info[@"LCPreferMinimalWindowControls"] = @(enabled);
+    [self save];
+}
+
 - (bool)locationPermissionRequested {
     return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"]] || self.locationPermissionDenied;
 }

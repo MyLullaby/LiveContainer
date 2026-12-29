@@ -50,10 +50,28 @@ import Intents
 }
 
 class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make SceneDelegate conform ObservableObject
+    static let guestWindowControlsKey = "LCGuestWindowPreferMinimalControls"
     var window: UIWindow?
+    @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) private var springBoardMode = true
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         self.window = (scene as? UIWindowScene)?.keyWindow
+        if let preference = connectionOptions.userActivities.compactMap({ $0.userInfo?[Self.guestWindowControlsKey] as? Bool }).first {
+            var info = session.userInfo ?? [:]
+            info[Self.guestWindowControlsKey] = preference
+            session.userInfo = info
+        }
+    }
+
+    @available(iOS 26.0, *)
+    func preferredWindowingControlStyle(for windowScene: UIWindowScene) -> UIWindowScene.WindowingControlStyle {
+        guard windowScene.session.role == .windowApplication,
+              windowScene.traitCollection.userInterfaceIdiom == .pad,
+              !ProcessInfo.processInfo.isiOSAppOnMac else { return .automatic }
+        if let guestPreference = windowScene.session.userInfo?[Self.guestWindowControlsKey] as? Bool {
+            return guestPreference ? .minimal : .automatic
+        }
+        return springBoardMode ? .minimal : .automatic
     }
     
 }

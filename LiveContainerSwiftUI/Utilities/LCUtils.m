@@ -20,6 +20,26 @@
 }
 @end
 
+@implementation UIApplication (LCGuestWindowControls)
++ (void)lc_prepareGuestWindowControls API_AVAILABLE(ios(26.0)) {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad || NSProcessInfo.processInfo.isiOSAppOnMac) return;
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        swizzle(UIApplication.class, @selector(activateSceneSessionForRequest:errorHandler:),
+                @selector(lc_activateGuestSceneForRequest:errorHandler:));
+    });
+}
+
+- (void)lc_activateGuestSceneForRequest:(UISceneSessionActivationRequest *)request
+                          errorHandler:(void (^)(NSError *))errorHandler API_AVAILABLE(ios(26.0)) {
+    if (request.userActivity) {
+        [MultitaskWindowManager prepareGuestWindowActivity:request.userActivity];
+    }
+    [self lc_activateGuestSceneForRequest:request errorHandler:errorHandler];
+}
+@end
+
 @implementation LCUtils
 #pragma mark Certificate & password
 
@@ -56,7 +76,9 @@
     return nil;
 }
 
-+ (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
++ (void)launchMultitaskGuestApp:(NSString *)displayName
+   preferMinimalWindowControls:(BOOL)preferMinimalWindowControls
+             completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
     if(!self.liveProcessBundleIdentifier) {
         NSError *error = [NSError errorWithDomain:displayName code:2 userInfo:@{NSLocalizedDescriptionKey: @"LiveProcess extension not found. Please reinstall LiveContainer and select Keep Extensions"}];
         if (completionHandler) completionHandler(nil, error);
@@ -73,7 +95,11 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         if (@available(iOS 16.1, *)) {
             if(UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
-                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
+                if (@available(iOS 26.0, *)) {
+                    [UIApplication lc_prepareGuestWindowControls];
+                }
+                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId
+                                         preferMinimalWindowControls:preferMinimalWindowControls pidCallback:completionHandler];
                 MultitaskDockManager *dock = [MultitaskDockManager shared];
                 [dock addRunningApp:displayName appUUID:dataUUID view:nil];
                 return;

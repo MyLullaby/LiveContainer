@@ -11,34 +11,45 @@ struct MultitaskAppInfo {
     var displayName: String
     var dataUUID: String
     var bundleId: String
-    
-    init(displayName: String, dataUUID: String, bundleId: String) {
-        self.displayName = displayName
-        self.dataUUID = dataUUID
-        self.bundleId = bundleId
-    }
+    let preferMinimalWindowControls: Bool
 }
 
 @available(iOS 16.1, *)
 @objc class MultitaskWindowManager: NSObject {
     @Environment(\.openWindow) static var openWindow
     static var appDict: [String: MultitaskAppInfo] = [:]
+    @TaskLocal private static var openingWindowPreference: Bool?
+
+    // UIKit asks for the style before SwiftUI builds MultitaskAppWindow.
+    // Carry this guest's choice on its own activation, including concurrent opens.
+    private static func openGuestWindow(_ app: MultitaskAppInfo) {
+        $openingWindowPreference.withValue(app.preferMinimalWindowControls) {
+            openWindow(id: "appView", value: app.dataUUID)
+        }
+    }
+
+    @objc static func prepareGuestWindowActivity(_ activity: NSUserActivity) {
+        if let openingWindowPreference {
+            activity.addUserInfoEntries(from: [SceneDelegate.guestWindowControlsKey: openingWindowPreference])
+        }
+    }
     
-    @objc class func openAppWindow(displayName: String, dataUUID: String, bundleId: String, pidCallback: ((NSNumber, Error?) -> Void)?) {
+    @objc class func openAppWindow(displayName: String, dataUUID: String, bundleId: String,
+                                   preferMinimalWindowControls: Bool, pidCallback: ((NSNumber, Error?) -> Void)?) {
         DataManager.shared.model.enableMultipleWindow = true
         DataManager.shared.model.pidCallback = pidCallback
-        appDict[dataUUID] = MultitaskAppInfo(displayName: displayName, dataUUID: dataUUID, bundleId: bundleId)
-        openWindow(id: "appView", value: dataUUID)
+        let app = MultitaskAppInfo(displayName: displayName, dataUUID: dataUUID, bundleId: bundleId,
+                                   preferMinimalWindowControls: preferMinimalWindowControls)
+        appDict[dataUUID] = app
+        openGuestWindow(app)
     }
     
     @objc class func openExistingAppWindow(dataUUID: String) -> Bool {
-        for a in appDict {
-            if a.value.dataUUID == dataUUID {
-                openWindow(id: "appView", value: a.key)
-                return true
-            }
-        }
-        return false
+        // The window record can outlive LiveProcess. A new launch must read
+        // the current app's settings, even when it reuses the same container.
+        guard MultitaskManager.isUsing(container: dataUUID), let app = appDict[dataUUID] else { return false }
+        openGuestWindow(app)
+        return true
     }
 }
 
