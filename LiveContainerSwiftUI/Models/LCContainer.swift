@@ -11,7 +11,7 @@ import UIKit
 
 @objc(LCContainer)
 @objcMembers
-class LCContainer : NSObject, ObservableObject, Hashable {
+public class LCContainer : NSObject, ObservableObject, Hashable {
     @Published dynamic var folderName : String
     @Published dynamic var name : String
     @Published dynamic var isShared : Bool

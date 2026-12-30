@@ -13,7 +13,7 @@ protocol LCAppModelDelegate: AnyObject {
 
 @objc(LCAppModel)
 @objcMembers
-class LCAppModel: NSObject, ObservableObject, Hashable {
+public class LCAppModel: NSObject, ObservableObject, Hashable {
     enum PluginUpdatePhase: Equatable {
         case preparing, signing, applying
     }
