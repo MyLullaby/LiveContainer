@@ -56,6 +56,8 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property (nonatomic, strong) NSString* selected32BitEmulator;
 @property NSDate* lastLaunched;
 @property NSDate* installationDate;
+@property (nonatomic, readonly) NSString *bundleVersion;
+@property (nonatomic, readonly) BOOL hasInstallableBundle;
 @property NSString* remark;
 @property bool is32bit;
 @property(readonly) bool is32bitEmulator;
@@ -80,5 +82,6 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style;
 - (NSDictionary *)generateWebClipConfigWithContainerId:(NSString*)containerId iconStyle:(GeneratedIconStyle)style;
 - (void)save;
+- (BOOL)writeAppInfoWithError:(NSError **)error NS_SWIFT_NAME(writeAppInfo());
 - (void)patchExecAndSignIfNeedWithCompletionHandler:(void(^)(bool success, NSString* errorInfo))completetionHandler progressHandler:(void(^)(NSProgress* progress))progressHandler  forceSign:(BOOL)forceSign;
 @end

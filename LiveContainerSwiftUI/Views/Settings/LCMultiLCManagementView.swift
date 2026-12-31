@@ -243,7 +243,7 @@ struct LCMultiLCManagementView : View, InstallAnotherLCButtonDelegate {
                     relativeTo: nil
                 )
                 LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
-                LCUtils.openSideStore(urlStr: launchURLStr)
+                try await LCUtils.openSideStore(urlStr: launchURLStr)
                 return
             }
             

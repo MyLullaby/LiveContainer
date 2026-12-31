@@ -163,24 +163,20 @@ struct LaunchAppIntent: AppIntent {
         }
         
         // launch app
-        var isSharedApp = false
-        let appBundle = LCSharedUtils.findBundle(withBundleId: bundleId, isSharedAppOut: &isSharedApp)
-        guard let appBundle else {
+        guard let target = LCSharedUtils.guestLaunchTarget(bundleID: bundleId, container: containerName),
+              Bundle(path: target.bundlePath) != nil else {
+            var shared = false
+            if LCSharedUtils.findBundle(withBundleId: bundleId, isSharedAppOut: &shared) != nil {
+                throw LaunchAppExtensionError("未找到指定的应用配置或数据容器，请重新选择。")
+            }
             // app bundle cannot be found, we pass the url as-is in case it can only be handled by lc1
             try await openURL(launchOptions: ["url": launchURL])
             return .result()
         }
         
         // check if the app is locked/hidden/require JIT, if so we don't directly set keys in lcSharedDefaults
-        let appInfoURL = appBundle.url(forResource: "LCAppInfo", withExtension: "plist")
-        guard let appInfoURL else {
-            throw LaunchAppExtensionError("Failed to find AppInfo!")
-        }
-
-        let appInfo = try PropertyListSerialization.propertyList(from: try Data(contentsOf: appInfoURL), format: nil)
-        guard let appInfo = appInfo as? [String:Any] else {
-            throw LaunchAppExtensionError("Failed to load AppInfo!")
-        }
+        let isSharedApp = target.sharedRoot != nil
+        let appInfo = target.info
         let isHiden = appInfo["isHidden"] as? Bool ?? false
         let isLocked = appInfo["isLocked"] as? Bool ?? false
         let isJITNeeded = appInfo["isJITNeeded"] as? Bool ?? false

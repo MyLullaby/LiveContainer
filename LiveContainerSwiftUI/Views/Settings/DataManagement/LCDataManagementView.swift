@@ -380,7 +380,7 @@ struct LCDataManagementView : View {
                 if !app.appInfo.isShared {
                     continue
                 }
-                for container in app.appInfo.containers {
+                for container in app.uiContainers {
                     appDataFoldersInUse.update(with: container.folderName);
                 }
 
@@ -395,7 +395,7 @@ struct LCDataManagementView : View {
                 if !app.appInfo.isShared {
                     continue
                 }
-                for container in app.appInfo.containers {
+                for container in app.uiContainers {
                     appDataFoldersInUse.update(with: container.folderName);
                 }
                 if let folder = app.appInfo.tweakFolder {

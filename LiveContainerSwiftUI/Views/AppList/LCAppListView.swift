@@ -9,24 +9,40 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-class SearchContext: ObservableObject {
-    @Published var query: String = ""
-    @Published var debouncedQuery: String = ""
-    @Published var isTyping: Bool = false
+final class SearchContext: ObservableObject {
+    // The search field observes keystrokes. Only a settled query should
+    // invalidate the application list or the contents of every source.
+    final class Input: ObservableObject {
+        @Published var query = ""
+    }
 
-    private var cancellables = Set<AnyCancellable>()
+    let input = Input()
+    @Published private(set) var debouncedQuery = ""
+    private(set) var isTyping = false
+    private var subscription: AnyCancellable?
 
     init() {
-        $query
+        subscription = input.$query
+            .removeDuplicates()
+            .dropFirst()
             .debounce(for: .seconds(0.2), scheduler: DispatchQueue.main)
             .sink { [weak self] value in
-                self?.isTyping = true
-                self?.debouncedQuery = value
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard let self, self.debouncedQuery != value else { return }
+                self.isTyping = true
+                self.debouncedQuery = value
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     self?.isTyping = false
                 }
             }
-            .store(in: &cancellables)
+    }
+}
+
+struct LCSearchField: ViewModifier {
+    @ObservedObject var input: SearchContext.Input
+    var placement: SearchFieldPlacement = .automatic
+
+    func body(content: Content) -> some View {
+        content.searchable(text: $input.query, placement: placement)
     }
 }
 
@@ -49,7 +65,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // ipa installing stuff
     @State var installprogressVisible = false
     @State var installProgressPercentage : Float = 0.0
-    @State var installObserver : NSKeyValueObservation?
+    @State private var installProgressID: UUID?
     
     @State var installOptions: [AppReplaceOption]
     @StateObject var installReplaceAlert = AlertHelper<AppReplaceOption>()
@@ -134,32 +150,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return sharedAppSortManager.sortedHiddenApps
     }
     
-    var filteredApps: [LCAppModel] {
-        let apps = sortedApps
-        if searchContext.debouncedQuery.isEmpty {
-            return apps
-        } else {
-            return apps.filter { app in
-                app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                (app.appInfo.bundleIdentifier() ?? "").localizedCaseInsensitiveContains(searchContext.debouncedQuery)
-            }
+    private func filtered(_ apps: [LCAppModel], query: String) -> [LCAppModel] {
+        guard !query.isEmpty else { return apps }
+        return apps.filter { app in
+            let name = app.displayName
+            if name.localizedCaseInsensitiveContains(query) { return true }
+            let remark = app.uiRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!remark.isEmpty && remark.localizedCaseInsensitiveContains(query))
+                || (app.appInfo.bundleIdentifier() ?? "").localizedCaseInsensitiveContains(query)
         }
     }
-    
-    var filteredHiddenApps: [LCAppModel] {
-        let apps = sortedHiddenApps
-        if searchContext.debouncedQuery.isEmpty || !sharedModel.isHiddenAppUnlocked {
-            return apps
-        } else {
-            return apps.filter { app in
-                app.preferredDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                (app.appInfo.bundleIdentifier() ?? "").localizedCaseInsensitiveContains(searchContext.debouncedQuery)
-            }
-        }
-    }
-    
+
     init() {
         _installOptions = State(initialValue: [])
     }
@@ -170,7 +171,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 springBoardBody
             } else {
                 classicNavigationBody
-                    .searchable(text: $searchContext.query)
+                    .modifier(LCSearchField(input: searchContext.input))
             }
         }
         .alert("lc.common.error".loc, isPresented: $errorShow){
@@ -183,7 +184,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             Text(errorInfo)
         }
         .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            Task { await startInstallApp(fileUrls[0]) }
+            if let file = fileUrls.first { Task { await startInstallApp(file) } }
         }, onDismiss: {
             choosingIPA = false
         })
@@ -431,7 +432,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let allApps = springBoardAllApps
             let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity, dockCapacity: dockCapacity)
             let isDragging = draggingAppId != nil
-            let totalPages = isDragging && !allApps.isEmpty ? max(1, layout.pages.count) + 1 : max(1, layout.pages.count)
+            let totalPages = max(1, layout.pages.count + (isDragging ? 1 : 0))
             let columns = Array(repeating: GridItem(.flexible(), spacing: colSpacing, alignment: .top), count: cols)
             let containerGlobalFrame = geo.frame(in: .global)
             // Place anchor near the top edge of where a ~320pt menu should sit so UIKit expands it centered on screen
@@ -470,11 +471,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                     }
                                 
                                 LazyVGrid(columns: columns, spacing: rowSpacing) {
-                                    ForEach(pageApps, id: \.self) { app in
-                                        let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
+                                    ForEach(pageApps, id: \.app) { item in
                                         springBoardAppCell(
-                                            app: app,
-                                            uid: uid,
+                                            app: item.app,
+                                            uid: item.id,
                                             iconSize: iconSize,
                                             labelFontSize: labelFontSize,
                                             cellHeight: cellHeight,
@@ -586,7 +586,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     menuRequest: $nativeMenuRequest,
                     isPointOnApp: { globalPt in
                         let visiblePageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
-                        let visibleIds = Set((visiblePageApps + layout.dock).compactMap { sharedAppSortManager.getUniqueIdentifier(for: $0) })
+                        let visibleIds = Set((visiblePageApps + layout.dock).map(\.id))
                         for (uid, rect) in springBoardCellFrames where visibleIds.contains(uid) {
                             if rect.width > 0, rect.height > 0,
                                rect.maxX > containerGlobalFrame.minX, rect.minX < containerGlobalFrame.maxX {
@@ -613,13 +613,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         )
                     },
                     onDragChanged: { uid, globalPt in
-                        if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                        if layout.ids.contains(uid) {
                             let localPt = CGPoint(
                                 x: globalPt.x - containerGlobalFrame.minX,
                                 y: globalPt.y - containerGlobalFrame.minY
                             )
                             handleSpringBoardDragChanged(
-                                app: app,
                                 uid: uid,
                                 localPt: localPt,
                                 containerSize: geo.size,
@@ -632,21 +631,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 isRegular: isRegular,
                                 dockReserved: dockReserved,
                                 dockCapacity: dockCapacity,
-                                allApps: allApps,
-                                pageCapacity: pageCapacity,
-                                totalPages: max(1, layout.pages.count) + 1,
+                                layout: layout,
+                                totalPages: layout.pages.count + 1,
                                 isFinalDrop: false
                             )
                         }
                     },
                     onDropPerformed: { uid, globalPt in
-                        if let app = allApps.first(where: { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }) {
+                        if layout.ids.contains(uid) {
                             let localPt = CGPoint(
                                 x: globalPt.x - containerGlobalFrame.minX,
                                 y: globalPt.y - containerGlobalFrame.minY
                             )
                             handleSpringBoardDragChanged(
-                                app: app,
                                 uid: uid,
                                 localPt: localPt,
                                 containerSize: geo.size,
@@ -659,9 +656,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 isRegular: isRegular,
                                 dockReserved: dockReserved,
                                 dockCapacity: dockCapacity,
-                                allApps: allApps,
-                                pageCapacity: pageCapacity,
-                                totalPages: max(1, layout.pages.count) + 1,
+                                layout: layout,
+                                totalPages: layout.pages.count + 1,
                                 isFinalDrop: true
                             )
                         }
@@ -717,7 +713,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     private func handleSpringBoardDragChanged(
-        app: LCAppModel,
         uid: String,
         localPt: CGPoint,
         containerSize: CGSize,
@@ -730,8 +725,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         isRegular: Bool,
         dockReserved: CGFloat,
         dockCapacity: Int,
-        allApps: [LCAppModel],
-        pageCapacity: Int,
+        layout: LCAppSortManager.SpringBoardLayout,
         totalPages: Int,
         isFinalDrop: Bool
     ) {
@@ -742,7 +736,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let now = Date()
         let dockEnterY = containerSize.height - dockReserved - 36
         let dockExitY = dockEnterY - 36
-        let currentlyInDock = sharedAppSortManager.dockAppIds.contains(uid)
+        let currentlyInDock = layout.dock.contains { $0.id == uid }
         
         if localPt.y >= dockEnterY {
             if !isHoveringDock {
@@ -750,13 +744,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     isHoveringDock = true
                 }
             }
-            sharedAppSortManager.syncSpringBoardPagesIfNeeded(for: allApps, pageCapacity: pageCapacity)
-            let dockCount = sharedAppSortManager.dockAppIds.count
-            if !sharedAppSortManager.dockAppIds.contains(uid) {
-                if dockCount < dockCapacity {
+            let dockCount = layout.dock.count
+            if !currentlyInDock {
+                if dockCount < dockCapacity && sharedAppSortManager.hasDockSpace(maxCount: dockCapacity) {
                     lastSwapTime = now
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                        sharedAppSortManager.pinToDock(uniqueId: uid, maxCount: dockCapacity)
+                        _ = sharedAppSortManager.pinToDock(uniqueId: uid, maxCount: dockCapacity)
                     }
                 }
             } else if dockCount > 1 && (isFinalDrop || now.timeIntervalSince(lastSwapTime) > 0.12) {
@@ -766,11 +759,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 let startX = (containerSize.width - totalWidth) / 2
                 let step = itemWidth + spacing
                 let targetIdx = min(max(0, Int((localPt.x - startX + spacing * 0.5) / step)), dockCount - 1)
-                let targetId = sharedAppSortManager.dockAppIds[targetIdx]
+                let targetId = layout.dock[targetIdx].id
                 if targetId != uid {
                     lastSwapTime = now
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                        sharedAppSortManager.moveDockApp(sourceId: uid, beforeTargetId: targetId)
+                        sharedAppSortManager.moveDockApp(sourceId: uid, to: targetId)
                     }
                 }
             }
@@ -806,7 +799,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         guard isFinalDrop || now.timeIntervalSince(lastSwapTime) > 0.12 else { return }
         
-        let layout = sharedAppSortManager.reconciledSpringBoardLayout(for: allApps, pageCapacity: pageCapacity)
         let currentPageApps = springBoardPage < layout.pages.count ? layout.pages[springBoardPage] : []
         let availableWidth = max(200, containerSize.width - hPadding * 2)
         let colStep = (availableWidth + colSpacing) / CGFloat(cols)
@@ -816,34 +808,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let targetIdx = row * cols + col
         
         if targetIdx < currentPageApps.count {
-            if let targetUid = sharedAppSortManager.getUniqueIdentifier(for: currentPageApps[targetIdx]), targetUid != uid {
-                lastSwapTime = now
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                    sharedAppSortManager.moveSpringBoardApp(
-                        sourceId: uid,
-                        beforeTargetId: targetUid,
-                        onPage: springBoardPage,
-                        allApps: allApps,
-                        pageCapacity: pageCapacity
-                    )
-                }
-            }
-        } else {
-            let alreadyOnThisPage = currentPageApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == uid }
-            if !alreadyOnThisPage {
-                lastSwapTime = now
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
-                    sharedAppSortManager.moveSpringBoardAppToPage(
-                        sourceId: uid,
-                        pageIndex: springBoardPage,
-                        allApps: allApps,
-                        pageCapacity: pageCapacity
-                    )
-                }
-            }
+            guard currentPageApps[targetIdx].id != uid else { return }
+        } else if currentPageApps.last?.id == uid {
+            return
+        }
+        lastSwapTime = now
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.84)) {
+            sharedAppSortManager.moveSpringBoardApp(sourceId: uid, toPage: springBoardPage,
+                                                    at: targetIdx, layout: layout)
         }
     }
-    
+
     private func handleSpringBoardDragEnded() {
         withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
             draggingAppId = nil
@@ -965,7 +940,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         let inDock = sharedAppSortManager.isInDock(app)
-        let canPin = inDock || sharedAppSortManager.dockAppIds.count < sharedAppSortManager.currentDockCapacity
+        let canPin = inDock || sharedAppSortManager.hasDockSpace()
         mainActions.append(UIAction(
             title: inDock ? "lc.springboard.unpinDock".loc : "lc.springboard.pinDock".loc,
             image: UIImage(systemName: inDock ? "pin.slash" : "pin"),
@@ -1027,7 +1002,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         if UserDefaults.sideStoreExist() {
             featureActions.append(UIAction(title: "SideStore", image: UIImage(systemName: "bolt.fill")) { _ in
-                LCUtils.openSideStore(delegate: self)
+                openSideStore()
             })
         }
         if sharedModel.multiLCStatus != 2 {
@@ -1111,7 +1086,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func uninstallSpringBoardApp(_ app: LCAppModel, deleteData: Bool) {
         do {
             try LCAppDataRemoval.uninstall(app, deleteData: deleteData, in: sharedModel)
-            sharedAppSortManager.unpinFromDock(app)
             removeApp(app: app)
         } catch {
             errorInfo = error.localizedDescription
@@ -1121,7 +1095,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @ViewBuilder
     private func springBoardDock(
-        dockApps: [LCAppModel],
+        dockApps: [LCAppSortManager.SpringBoardItem],
         iconSize: CGFloat,
         labelFontSize: CGFloat,
         cellHeight: CGFloat,
@@ -1129,12 +1103,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         isDragging: Bool,
         dockCapacity: Int
     ) -> some View {
-        let draggingIsInDock = draggingAppId != nil && dockApps.contains { sharedAppSortManager.getUniqueIdentifier(for: $0) == draggingAppId }
+        let draggingIsInDock = draggingAppId != nil && dockApps.contains { $0.id == draggingAppId }
         let borderColor = (usesLightText ? Color.white : Color.primary)
         let iconCornerRadius = springBoardIconCornerRadius(for: iconSize)
         HStack(spacing: isRegular ? 28 : 16) {
-            ForEach(dockApps, id: \.self) { app in
-                let uid = sharedAppSortManager.getUniqueIdentifier(for: app) ?? ""
+            ForEach(dockApps, id: \.app) { item in
+                let uid = item.id
+                let app = item.app
                 ZStack {
                     if draggingAppId == uid {
                         RoundedRectangle(cornerRadius: iconCornerRadius, style: .continuous)
@@ -1188,7 +1163,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     private var classicNavigationBody: some View {
-        NavigationView {
+        let query = searchContext.debouncedQuery
+        let filteredApps = filtered(sortedApps, query: query)
+        let filteredHiddenApps = sharedModel.isHiddenAppUnlocked ? filtered(sortedHiddenApps, query: query) : sortedHiddenApps
+        return NavigationView {
             ScrollView {
                 NavigationLink(
                     destination: navigateTo,
@@ -1348,7 +1326,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 ToolbarItem(placement: .topBarLeading) {
                     if(UserDefaults.sideStoreExist()) {
                         Button {
-                            LCUtils.openSideStore(delegate: self)
+                            openSideStore()
                         } label: {
                             let isDark = iconStyle == 1 || (iconStyle == 2 && colorScheme == .dark)
                             IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(isDark))
@@ -1488,7 +1466,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     func refreshApps() {
-        guard !installprogressVisible else { return }
+        guard !sharedModel.appInstallationInProgress else { return }
         do {
             try sharedModel.reloadApps()
             sharedAppSortManager.reloadFromDefaults()
@@ -1576,20 +1554,40 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 
     
-    func startInstallApp(_ fileUrl:URL) async {
-        defer {
-            try? FileManager.default.removeItem(at: fileUrl)
+    private func beginInstallation() -> Bool {
+        if sharedModel.appInstallationInProgress {
+            errorInfo = "正在安装其他应用，请在完成后重试。"
+            errorShow = true
+            return false
         }
+        if sharedModel.multiLCStatus == 2 {
+            errorInfo = "lc.appList.manageInPrimaryTip".loc
+            errorShow = true
+            return false
+        }
+        sharedModel.appInstallationInProgress = true
+        installProgressPercentage = 0
+        installprogressVisible = true
+        return true
+    }
+
+    private func endInstallation() {
+        installprogressVisible = false
+        sharedModel.appInstallationInProgress = false
+    }
+
+    func startInstallApp(_ fileUrl: URL) async {
+        defer { try? FileManager.default.removeItem(at: fileUrl) }
+        guard beginInstallation() else { return }
+        defer { endInstallation() }
         do {
-            self.installprogressVisible = true
             try await installIpaFile(fileUrl)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
-            self.installprogressVisible = false
         }
     }
-    
+
     nonisolated func decompress(_ path: String, _ destination: String ,_ progress: Progress) async -> Int32 {
         extract(path, destination, progress)
     }
@@ -1597,58 +1595,57 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func installIpaFile(_ url:URL) async throws {
         let fm = FileManager()
         
+        let progressID = UUID()
+        installProgressID = progressID
+        defer {
+            installProgressID = nil
+            installOptions.removeAll()
+        }
         let installProgress = Progress.discreteProgress(totalUnitCount: 100)
-        self.installProgressPercentage = 0.0
-        self.installObserver = installProgress.observe(\.fractionCompleted) { p, v in
+        let installObserver = installProgress.observe(\.fractionCompleted) { p, v in
             DispatchQueue.main.async {
+                guard self.installProgressID == progressID else { return }
                 self.installProgressPercentage = Float(p.fractionCompleted)
             }
         }
-        let decompressProgress = Progress.discreteProgress(totalUnitCount: 100)
+        defer { installObserver.invalidate() }
+        let decompressProgress = Progress.discreteProgress(totalUnitCount: 0)
         installProgress.addChild(decompressProgress, withPendingUnitCount: 80)
-        let payloadPath = fm.temporaryDirectory.appendingPathComponent("Payload")
-        if fm.fileExists(atPath: payloadPath.path) {
-            try fm.removeItem(at: payloadPath)
-        }
-        
-        // decompress
-        guard await decompress(url.path, fm.temporaryDirectory.path, decompressProgress) == 0 else {
+        let extractionRoot = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: extractionRoot, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: extractionRoot) }
+        let payloadPath = extractionRoot.appendingPathComponent("Payload", isDirectory: true)
+        guard await decompress(url.path, extractionRoot.path, decompressProgress) == 0 else {
             throw "lc.appList.urlFileIsNotIpaError".loc
         }
-        defer { try? fm.removeItem(at: payloadPath) }
-        let backupManifest = LCUtils.readGuestBackupManifest(in: payloadPath)
+        let backupManifest = try LCUtils.readGuestBackupManifest(in: payloadPath)
 
         let payloadContents = try fm.contentsOfDirectory(atPath: payloadPath.path)
-        var appBundleName : String? = nil
-        for fileName in payloadContents {
-            if fileName.hasSuffix(".app") {
-                appBundleName = fileName
-                break
-            }
-        }
-        guard let appBundleName = appBundleName else {
+        guard let appBundleName = payloadContents.first(where: { $0.hasSuffix(".app") }) else {
             throw "lc.appList.bundleNotFondError".loc
         }
-
-        let appFolderPath = payloadPath.appendingPathComponent(appBundleName)
-        
-        guard let newAppInfo = LCAppInfo(bundlePath: appFolderPath.path) else {
+        let appFolderPath = payloadPath.appendingPathComponent(appBundleName, isDirectory: true)
+        guard let newAppInfo = LCAppInfo(bundlePath: appFolderPath.path),
+              newAppInfo.hasInstallableBundle, let bundleID = newAppInfo.bundleIdentifier(),
+              LCUtils.isSafeSinglePathComponent(bundleID), !bundleID.contains("\0") else {
             throw "lc.appList.infoPlistCannotReadError".loc
         }
+        let folderID = bundleID.sanitizeNonACSII()
+        guard LCUtils.isSafeSinglePathComponent(folderID) else { throw "lc.appList.appInfoInitError".loc }
 
         let hasDistinctSharedStorage = LCPath.lcGroupDocPath.standardizedFileURL != LCPath.docPath.standardizedFileURL
         let defaultIsSharedInstall = (backupManifest?.isShared == true) && hasDistinctSharedStorage
         let defaultBundleRoot = defaultIsSharedInstall ? LCPath.lcGroupBundlePath : LCPath.bundlePath
-        var appRelativePath = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
+        var appRelativePath = "\(folderID).app"
         var outputFolder = defaultBundleRoot.appendingPathComponent(appRelativePath)
         var appToReplace : LCAppModel? = nil
         // Folder exist! show alert for user to choose which bundle to replace
         var sameBundleIdApp = sharedModel.apps.filter { app in
-            return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
+            return app.appInfo.bundleIdentifier() == bundleID
         }
-        if sameBundleIdApp.count == 0 {
+        if sameBundleIdApp.isEmpty {
             sameBundleIdApp = sharedModel.hiddenApps.filter { app in
-                return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
+                return app.appInfo.bundleIdentifier() == bundleID
             }
             
             // we found a hidden app, we need to authenticate before proceeding
@@ -1656,13 +1653,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if authenticationEnabled && sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
                 do {
                     if !(try await LCUtils.authenticateUser()) {
-                        self.installprogressVisible = false
                         return
                     }
                 } catch {
                     errorInfo = error.localizedDescription
                     errorShow = true
-                    self.installprogressVisible = false
                     return
                 }
             }
@@ -1670,18 +1665,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         if fm.fileExists(atPath: outputFolder.path) || sameBundleIdApp.count > 0 {
-            appRelativePath = "\(newAppInfo.bundleIdentifier()!)_\(Int(CFAbsoluteTimeGetCurrent())).app"
+            appRelativePath = "\(folderID)_\(Int(CFAbsoluteTimeGetCurrent())).app"
             
-            self.installOptions = [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)]
-            
-            for app in sameBundleIdApp {
-                self.installOptions.append(AppReplaceOption(isReplace: true, nameOfFolderToInstall: app.appInfo.relativeBundlePath, appToReplace: app))
+            installOptions = [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)] + sameBundleIdApp.map {
+                AppReplaceOption(isReplace: true, nameOfFolderToInstall: $0.appInfo.relativeBundlePath, appToReplace: $0)
             }
 
             guard let installOptionChosen = await installReplaceAlert.open() else {
                 // user cancelled
-                self.installprogressVisible = false
-                try fm.removeItem(at: payloadPath)
                 return
             }
             
@@ -1694,6 +1685,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
         }
+        if let appToReplace {
+            guard (sharedModel.apps.contains(appToReplace) || sharedModel.hiddenApps.contains(appToReplace)),
+                  !appToReplace.isAppRunning, !appToReplace.isSigningInProgress,
+                  appToReplace.appInfo.bundlePath() == outputFolder.path else {
+                throw LCPluginError("应用已变更或正在处理中，未覆盖安装。")
+            }
+            appToReplace.isAppRunning = true
+        }
+        defer { appToReplace?.isAppRunning = false }
+
         try fm.createDirectory(at: outputFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let installation = outputFolder.deletingLastPathComponent().appendingPathComponent(".LCInstall-\(UUID().uuidString)")
         try fm.createDirectory(at: installation, withIntermediateDirectories: true)
@@ -1704,21 +1705,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             throw "lc.appList.appInfoInitError".loc
         }
 
+        finalNewApp.autoSaveDisabled = true
         if let backupManifest {
+            finalNewApp.isShared = appToReplace?.uiIsShared ?? defaultIsSharedInstall
+            LCUtils.applyGuestBackupAppSettings(from: backupManifest, to: finalNewApp)
+            // A backup may contain a different lock/visibility policy than the installed copy.
             if let appToReplace {
-                finalNewApp.isShared = appToReplace.uiIsShared
                 finalNewApp.isHidden = appToReplace.uiIsHidden
                 finalNewApp.isLocked = appToReplace.uiIsLocked
-            } else {
-                finalNewApp.isShared = defaultIsSharedInstall
             }
-            LCUtils.applyGuestBackupAppSettings(from: backupManifest, to: finalNewApp)
         } else {
-            // Apply the preference before signing, but keep restoration records specific to the new binary.
-            if let appToReplace {
-                finalNewApp.fixCommonSectionAlignment = appToReplace.appInfo.fixCommonSectionAlignment
-            }
-            
             if let appToReplace {
                 LCAppModel.copy(fromApp: appToReplace, toAppInfo: finalNewApp)
             } else {
@@ -1732,6 +1728,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
             finalNewApp.dontSign = true
         }
+        finalNewApp.autoSaveDisabled = false
+        try finalNewApp.writeAppInfo()
+
         if backupManifest == nil,
            let appToReplace, !(appToReplace.appInfo is BuiltInSideStoreAppInfo),
            let plugins = try LCPluginPreparation.manifest(in: URL(fileURLWithPath: appToReplace.appInfo.bundlePath())),
@@ -1745,80 +1744,66 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             preparedInfo.relativeBundlePath = appRelativePath
             preparedInfo.isShared = finalNewApp.isShared
             preparedInfo.info()["LCPatchRevision"] = -1
-            preparedInfo.save()
+            try preparedInfo.writeAppInfo()
             finalNewApp = preparedInfo
         }
         let installingModel = LCAppModel(appInfo: finalNewApp)
         let progressSubscription = installingModel.$signProgress.sink { value in
-            DispatchQueue.main.async { self.installProgressPercentage = 0.8 + Float(value) * 0.2 }
+            DispatchQueue.main.async {
+                guard self.installProgressID == progressID else { return }
+                self.installProgressPercentage = 0.8 + Float(value) * 0.2
+            }
         }
         defer { progressSubscription.cancel() }
         try await installingModel.signApp()
         finalNewApp = installingModel.appInfo
         if let appToReplace {
-            guard !appToReplace.isAppRunning && !appToReplace.isSigningInProgress else {
-                throw LCPluginError("应用正在处理中，未覆盖安装。")
-            }
-            appToReplace.isAppRunning = true
-            defer { appToReplace.isAppRunning = false }
             try await appToReplace.stopGuestsForInstallation()
-            try LCPluginPreparation.commit(staged: stagedApp, to: outputFolder)
-        } else {
-            try fm.moveItem(at: stagedApp, to: outputFolder)
+            guard (sharedModel.apps.contains(appToReplace) || sharedModel.hiddenApps.contains(appToReplace)),
+                  appToReplace.appInfo.bundlePath() == outputFolder.path,
+                  appToReplace.uiIsHidden == finalNewApp.isHidden, appToReplace.uiIsLocked == finalNewApp.isLocked else {
+                throw LCPluginError("应用在安装过程中已变更，未覆盖安装。")
+            }
+        }
+
+        var transaction = LCGuestRestoreTransaction()
+        var restoreResult: LCGuestBackupRestoreResult?
+        do {
+            if let backupManifest {
+                let hasOtherCopy = (sharedModel.apps + sharedModel.hiddenApps).contains {
+                    $0 !== appToReplace && $0.appInfo.bundleIdentifier() == bundleID
+                }
+                restoreResult = try LCUtils.restoreGuestBackup(
+                    from: payloadPath, manifest: backupManifest, to: finalNewApp, replacing: appToReplace,
+                    hasOtherSameBundleIdApp: hasOtherCopy, transaction: &transaction
+                )
+            }
+            if appToReplace != nil {
+                try LCPluginPreparation.commit(staged: stagedApp, to: outputFolder)
+            } else {
+                try fm.moveItem(at: stagedApp, to: outputFolder)
+            }
+        } catch {
+            try transaction.rollback()
+            throw error
         }
         finalNewApp.setBundlePath(outputFolder.path)
-        var restoreResult: LCGuestBackupRestoreResult? = nil
-        if let backupManifest {
-            let hasOtherSameBundleId = sameBundleIdApp.contains { $0 != appToReplace }
-            let result = try LCUtils.restoreGuestBackup(
-                from: payloadPath,
-                manifest: backupManifest,
-                to: finalNewApp,
-                replacing: appToReplace,
-                hasOtherSameBundleIdApp: hasOtherSameBundleId
-            )
-            if let tweakURL = result.restoredTweakFolderURL {
-                try? await LCUtils.signTweaks(tweakFolderUrl: tweakURL, force: true)
-            }
-            restoreResult = result
+        if let tweakURL = restoreResult?.restoredTweakFolderURL {
+            try? await LCUtils.signTweaks(tweakFolderUrl: tweakURL, force: true)
         }
-
-        
-        DispatchQueue.main.async {
-            if let restoreResult, !finalNewApp.isShared {
-                for folder in restoreResult.restoredContainerFolders where !sharedModel.appDataFolderNames.contains(folder) {
-                    sharedModel.appDataFolderNames.append(folder)
-                }
-                if let tweakName = restoreResult.restoredTweakFolderName, !sharedModel.tweakFolderNames.contains(tweakName) {
-                    sharedModel.tweakFolderNames.append(tweakName)
-                }
+        if let restoreResult, !finalNewApp.isShared {
+            var knownFolders = Set(sharedModel.appDataFolderNames)
+            let added = restoreResult.restoredContainerFolders.filter { knownFolders.insert($0).inserted }
+            if !added.isEmpty { sharedModel.appDataFolderNames.append(contentsOf: added) }
+            if let tweakName = restoreResult.restoredTweakFolderName, !sharedModel.tweakFolderNames.contains(tweakName) {
+                sharedModel.tweakFolderNames.append(tweakName)
             }
-            if let appToReplace {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
-                
-                if appToReplace.uiIsHidden {
-                    sharedModel.hiddenApps.removeAll { $0 == appToReplace }
-                    sharedModel.hiddenApps.append(newAppModel)
-                } else {
-                    sharedModel.apps.removeAll { $0 == appToReplace }
-                    sharedModel.apps.append(newAppModel)
-                }
-
-            } else {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
-                sharedModel.apps.append(newAppModel)
-                
-                // add url schemes
-                if let urlSchemes = finalNewApp.urlSchemes(), urlSchemes.count > 0 {
-                    UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                        .addObjects(from: urlSchemes as! [Any])
-                }
-            }
-
-            self.installprogressVisible = false
         }
+        let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
+        sharedModel.registerApp(newAppModel, replacing: appToReplace)
+        try transaction.finish()
     }
-    
+
     func startInstallFromUrl() async {
         guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
             return
@@ -1831,16 +1816,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func installFromPlist(urlStr: String) async {
-        if self.installprogressVisible {
-            return
-        }
-        
-        if sharedModel.multiLCStatus == 2 {
-            errorInfo = "lc.appList.manageInPrimaryTip".loc
-            errorShow = true
-            return
-        }
-        
+        guard beginInstallation() else { return }
+        defer { endInstallation() }
+
         var plistUrlStr = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
         
         if plistUrlStr.lowercased().hasPrefix("itms-services://") {
@@ -1862,7 +1840,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         do {
-            let (data, _) = try await URLSession.shared.data(from: plistUrl)
+            let (data, response) = try await URLSession.shared.data(from: plistUrl)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw URLError(.badServerResponse)
+            }
             
             guard let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
                   let items = plist["items"] as? [[String: Any]],
@@ -1888,7 +1869,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 return
             }
             
-            await installFromUrl(urlStr: ipaUrlStr)
+            await installPackage(urlStr: ipaUrlStr)
             
         } catch {
             errorInfo = error.localizedDescription
@@ -1897,26 +1878,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func installFromUrl(urlStr: String) async {
-        // ignore any install request if we are installing another app
-        if self.installprogressVisible {
-            return
-        }
-        
-        if sharedModel.multiLCStatus == 2 {
-            errorInfo = "lc.appList.manageInPrimaryTip".loc
-            errorShow = true
-            return
-        }
-        
+        guard beginInstallation() else { return }
+        defer { endInstallation() }
+        await installPackage(urlStr: urlStr)
+    }
+
+    private func installPackage(urlStr: String) async {
         guard var installUrl = URL(string: urlStr) else {
             errorInfo = "lc.appList.urlInvalidError".loc
             errorShow = true
             return
-        }
-        
-        self.installprogressVisible = true
-        defer {
-            self.installprogressVisible = false
         }
         
         if installUrl.isFileURL {
@@ -1991,17 +1962,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         do {
             let fileManager = FileManager.default
-            let destinationURL = fileManager.temporaryDirectory.appendingPathComponent(installUrl.lastPathComponent)
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                try fileManager.removeItem(at: destinationURL)
-            }
-            
-            try await downloadHelper.download(url: installUrl, to: destinationURL)
-            if downloadHelper.cancelled {
-                return
-            }
+            let destinationURL = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+            guard try await downloadHelper.download(url: installUrl, to: destinationURL) else { return }
+            defer { try? fileManager.removeItem(at: destinationURL) }
             try await installIpaFile(destinationURL)
-            try fileManager.removeItem(at: destinationURL)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -2010,42 +1974,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func removeApp(app: LCAppModel) {
-        DispatchQueue.main.async {
-            sharedModel.apps.removeAll { now in
-                return app == now
-            }
-            sharedModel.hiddenApps.removeAll { now in
-                return app == now
-            }
-            
-        }
+        sharedAppSortManager.removeFromSpringBoard(app)
+        sharedModel.unregisterApp(app)
     }
-    
-    func changeAppVisibility(app: LCAppModel) {
-        DispatchQueue.main.async {
-            if app.appInfo.isHidden {
-                sharedModel.apps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.hiddenApps.contains(app) {
-                    sharedModel.hiddenApps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .removeObjects(in: app.appInfo.urlSchemes() as! [Any])
-            } else {
-                sharedModel.hiddenApps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.apps.contains(app) {
-                    sharedModel.apps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .addObjects(from: app.appInfo.urlSchemes() as! [Any])
-            }
-            
-        }
-    }
-    
+
     func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil,
                                fromShare: Bool = false, shareStorage: String? = nil) async {
         if bundleId == "" {
@@ -2053,25 +1985,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         var appFound : LCAppModel? = nil
         var isFoundAppLocked = false
-        let matchesShareStorage: (LCAppModel) -> Bool = { app in
-            shareStorage == nil || shareStorage == (app.uiIsShared ? "shared" : "private")
-        }
-        for app in sharedModel.apps where matchesShareStorage(app) {
-            if app.appInfo.relativeBundlePath == bundleId {
-                appFound = app
-                if app.appInfo.isLocked {
-                    isFoundAppLocked = true
-                }
-                break
+        func matchesTarget(_ app: LCAppModel) -> Bool {
+            guard app.appInfo.relativeBundlePath == bundleId,
+                  shareStorage == nil || shareStorage == (app.uiIsShared ? "shared" : "private") else {
+                return false
             }
+            // Private and shared copies can have identical relative bundle paths.
+            guard let container else { return true }
+            return app.uiContainers.contains { $0.folderName == container }
+        }
+        if let app = sharedModel.apps.first(where: matchesTarget) {
+            appFound = app
+            isFoundAppLocked = app.appInfo.isLocked
         }
         if appFound == nil && (fromShare || !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")) {
-            for app in sharedModel.hiddenApps where matchesShareStorage(app) {
-                if app.appInfo.relativeBundlePath == bundleId {
-                    appFound = app
-                    isFoundAppLocked = true
-                    break
-                }
+            if let app = sharedModel.hiddenApps.first(where: matchesTarget) {
+                appFound = app
+                isFoundAppLocked = true
             }
         }
         
@@ -2253,6 +2183,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    private func openSideStore(url: URL? = nil) {
+        Task {
+            do {
+                try await LCUtils.openSideStore(delegate: self, urlStr: url?.absoluteString)
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+        }
+    }
+
     func handleURL(url : URL, fromShare: Bool = false) {
         if LCSharedUtils.isReturnToLibraryURL(url) {
             receivePendingShare()
@@ -2275,8 +2216,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         if url.scheme == "sidestore" && UserDefaults.sideStoreExist() {
-            UserDefaults.standard.setValue(url.absoluteString, forKey: "launchAppUrlScheme")
-            LCUtils.openSideStore(delegate: self)
+            openSideStore(url: url)
             return
         }
         
@@ -3102,8 +3042,8 @@ private struct LCSpringBoardHostGestureBridge: UIViewRepresentable {
                 return
             }
             if session.canLoadObjects(ofClass: URL.self) {
-                session.loadObjects(ofClass: URL.self) { [weak self] items in
-                    if let url = items.first as? URL {
+                _ = session.loadObjects(ofClass: URL.self) { [weak self] items in
+                    if let url = items.first {
                         DispatchQueue.main.async {
                             self?.parent.onExternalURLDrop(url)
                         }

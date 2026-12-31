@@ -34,18 +34,12 @@ final class BuiltInSideStoreAppInfo : LCAppInfo {
             cachedIconURL = iconCacheUrl.appendingPathComponent("LCAppIconLight.png");
         }
         
-        var ans: UIImage? = nil
-        if(FileManager.default.fileExists(atPath: cachedIconURL.path)) {
-            ans = UIImage(contentsOfFile: cachedIconURL.path)
-        }
-        
-        if let ans {
-            return ans
-        }
-        
-        ans = UIImage.generateIcon(forBundleURL: URL(fileURLWithPath: bundlePath()), style: isDarkIcon ? .Dark : .Light, hasBorder: true)
-        if let ans {
-            saveCGImage(ans.cgImage, cachedIconURL)
+        var ans = UIImage(contentsOfFile: cachedIconURL.path)
+        if ans == nil {
+            ans = UIImage.generateIcon(forBundleURL: URL(fileURLWithPath: bundlePath()), style: isDarkIcon ? .Dark : .Light, hasBorder: true)
+            if let cgImage = ans?.cgImage {
+                saveCGImage(cgImage, cachedIconURL)
+            }
         }
         
         if isDarkIcon {

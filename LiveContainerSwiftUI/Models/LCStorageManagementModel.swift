@@ -38,109 +38,120 @@ final class LCStorageManagementModel: ObservableObject {
     @Published var isCalculating = false
     @Published var errorInfo: String?
 
-    func refresh(apps: [LCAppModel], hiddenApps: [LCAppModel]) async {
-        guard !isCalculating else {
-            return
-        }
+    private var refreshID: UUID?
 
+    func refresh(apps: [LCAppModel], hiddenApps: [LCAppModel]) async {
+        let id = UUID()
+        refreshID = id
         isCalculating = true
-        defer { isCalculating = false }
+        defer {
+            if refreshID == id {
+                isCalculating = false
+                refreshID = nil
+            }
+        }
         errorInfo = nil
         breakdown = nil
 
+        var allApps = apps
+        if DataManager.shared.model.isHiddenAppUnlocked {
+            allApps += hiddenApps
+        }
+        if UserDefaults.sideStoreExist() {
+            allApps.append(LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared))
+        }
         do {
-            breakdown = try await Self.calculateBreakdown(apps: apps, hiddenApps: hiddenApps)
+            let result = try await Self.calculateBreakdown(apps: allApps)
+            guard refreshID == id, !Task.isCancelled else { return }
+            breakdown = result
         } catch {
+            guard refreshID == id, !Task.isCancelled else { return }
             errorInfo = error.localizedDescription
         }
     }
 
-    private enum StorageCategory {
-        case appBundle
-        case containers
-        case temporaryFiles
-        case appGroup
-        case tweaks
+    private struct Directory {
+        let url: URL
+        let scopedURL: URL?
     }
 
-    nonisolated private static func calculateBreakdown(apps: [LCAppModel], hiddenApps: [LCAppModel]) async throws -> LCStorageBreakdown {
-        var allApps: [LCAppModel]
-        if DataManager.shared.model.isHiddenAppUnlocked {
-            allApps = apps + hiddenApps
-        } else {
-            allApps = apps
+    private struct ScanPlan {
+        var directories: [Directory] = []
+        private var localIndices: [String: Int] = [:]
+
+        mutating func add(_ url: URL, scopedURL: URL? = nil, external: Bool = false) -> Int {
+            // Keep each external bookmark paired with its own security scope.
+            if !external {
+                let path = url.standardized.path
+                if let index = localIndices[path] { return index }
+                localIndices[path] = directories.count
+            }
+            directories.append(Directory(url: url, scopedURL: scopedURL))
+            return directories.count - 1
         }
-        
-        if UserDefaults.sideStoreExist() {
-            allApps.append(LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared))
-        }
+    }
 
-        // Show per-app bundle usage only when every installed app has a reliable bundle path.
-        let appItems = try await calculateAppItems(
-            from: allApps
-        )
+    private struct AppScan {
+        let app: LCAppModel
+        let bundle: Int?
+        let containers: [(name: String, index: Int, external: Bool)]
+    }
 
-        var sizesByCategory: [StorageCategory: Int64] = [:]
-        
-        let knownRoots = uniquePaths([LCPath.docPath, LCPath.lcGroupDocPath])
-        let bundleRoots = uniquePaths([LCPath.bundlePath, LCPath.lcGroupBundlePath])
-        let containerRoots = uniquePaths([LCPath.dataPath, LCPath.lcGroupDataPath])
-        let appGroupRoots = uniquePaths([LCPath.appGroupPath, LCPath.lcGroupAppGroupPath])
-        let tweakRoots = uniquePaths([LCPath.tweakPath, LCPath.lcGroupTweakPath])
-        
-        
-        sizesByCategory[.appBundle] = 0
-        sizesByCategory[.containers] = 0
-        
-        var sideStoreContainerSize: Int64 = 0
-        for appItem in appItems {
-            if !(appItem.appModel.appInfo is BuiltInSideStoreAppInfo) {
-                sizesByCategory[.appBundle]! += appItem.bundleSize ?? 0
-            } else {
-                sideStoreContainerSize = appItem.containersSize
+    private static func calculateBreakdown(apps: [LCAppModel]) async throws -> LCStorageBreakdown {
+        // Snapshot the UI models on the main actor. Workers only receive directory URLs.
+        var plan = ScanPlan()
+        var bundles = Set<Int>()
+        var localContainers = Set<Int>()
+        var scans: [AppScan] = []
+        for app in apps {
+            try Task.checkCancellation()
+            let bundle = app.appInfo.bundlePath().map { plan.add(URL(fileURLWithPath: $0, isDirectory: true)) }
+            if let bundle, !(app.appInfo is BuiltInSideStoreAppInfo) {
+                bundles.insert(bundle)
             }
-            
-            for containerDetail in appItem.containerDetails {
-                if containerDetail.isExternalContainer {
-                    continue
-                }
-                sizesByCategory[.containers]! += containerDetail.size
+            var containers: [(String, Int, Bool)] = []
+            for container in app.uiContainers {
+                let external = container.storageBookMark != nil
+                if external && container.resolvedContainerURL == nil { continue }
+                let index = plan.add(container.containerURL, scopedURL: container.resolvedContainerURL, external: external)
+                if !external { localContainers.insert(index) }
+                containers.append((container.name, index, external))
             }
-        }
-
-        try await withThrowingTaskGroup(of: (StorageCategory, Int64).self) { group in
-
-            group.addTask(priority: .utility) {
-                (.temporaryFiles, try await calculateSize(at: FileManager.default.temporaryDirectory))
-            }
-
-            group.addTask(priority: .utility) {
-                (.appGroup, try await calculateCombinedSize(of: appGroupRoots))
-            }
-
-            group.addTask(priority: .utility) {
-                // Surface tweaks as a top-level bucket so managed tweak storage does not disappear into Other.
-                (.tweaks, try await calculateCombinedSize(of: tweakRoots))
-            }
-
-            for try await (category, size) in group {
-                sizesByCategory[category] = size
-            }
+            scans.append(AppScan(app: app, bundle: bundle, containers: containers))
         }
 
-        let appBundleSize = sizesByCategory[.appBundle] ?? 0
-        let containersSize = sizesByCategory[.containers] ?? 0
-        let temporaryFilesSize = sizesByCategory[.temporaryFiles] ?? 0
-        let appGroupSize = sizesByCategory[.appGroup] ?? 0
-        let tweaksSize = sizesByCategory[.tweaks] ?? 0
-        var librarySize: Int64 = 0
-        if let libraryPath = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
-            librarySize = (try? await calculateSize(at: libraryPath)) ?? 0
-        }
-        // Avoid rescanning already-counted categories inside known roots; only scan loose files/dirs.
-        let looseOtherSize = try await calculateLooseRootsResidual(roots: knownRoots, excludedDirNames: ["Applications", "Data", "Tweaks"])
-        let otherSize = looseOtherSize + librarySize
+        let temp = plan.add(FileManager.default.temporaryDirectory)
+        let appGroups = Set([plan.add(LCPath.appGroupPath), plan.add(LCPath.lcGroupAppGroupPath)])
+        let tweaks = Set([plan.add(LCPath.tweakPath), plan.add(LCPath.lcGroupTweakPath)])
+        let sizes = try await scanDirectories(plan.directories)
+        let consumedPaths = Set(localContainers.map { plan.directories[$0].url.standardized.path })
+        let otherSize = try await calculateOtherSize(excluding: consumedPaths)
+        try Task.checkCancellation()
 
+        func total(_ indices: Set<Int>) -> Int64 {
+            indices.reduce(0) { $0 + sizes[$1] }
+        }
+        let appItems = scans.map { scan in
+            let details = scan.containers.map {
+                LCAppStorageContainerItem(id: UUID(), name: $0.name, size: sizes[$0.index], isExternalContainer: $0.external)
+            }
+            let localSize = total(Set(scan.containers.compactMap { $0.external ? nil : $0.index }))
+            let bundleSize = scan.bundle.map { sizes[$0] }
+            let totalSize = scan.app.appInfo is BuiltInSideStoreAppInfo ? localSize : localSize + (bundleSize ?? 0)
+            return LCAppStorageItem(id: UUID(), appModel: scan.app, bundleSize: bundleSize, containersSize: localSize,
+                                    totalSize: totalSize, containerDetails: details)
+        }.sorted {
+            if $0.totalSize == $1.totalSize {
+                return $0.appModel.displayName.localizedCaseInsensitiveCompare($1.appModel.displayName) == .orderedAscending
+            }
+            return $0.totalSize > $1.totalSize
+        }
+
+        let appBundleSize = total(bundles)
+        let containersSize = total(localContainers)
+        let temporaryFilesSize = sizes[temp]
+        let appGroupSize = total(appGroups)
+        let tweaksSize = total(tweaks)
         return LCStorageBreakdown(
             totalSize: appBundleSize + containersSize + temporaryFilesSize + appGroupSize + tweaksSize + otherSize,
             appBundleSize: appBundleSize,
@@ -153,137 +164,55 @@ final class LCStorageManagementModel: ObservableObject {
         )
     }
 
-    nonisolated private static func calculateAppItem(
-        from input: LCAppModel,
-    ) async throws -> LCAppStorageItem {
-        var containerDetails: [LCAppStorageContainerItem] = []
-        containerDetails.reserveCapacity(input.uiContainers.count)
-
-        var containersSize: Int64 = 0
-        for container in input.uiContainers {
-            if container.storageBookMark != nil && container.resolvedContainerURL == nil { continue }
-            let accessed = container.resolvedContainerURL?.startAccessingSecurityScopedResource() == true
-            defer {
-                if accessed { container.resolvedContainerURL?.stopAccessingSecurityScopedResource() }
-            }
-            let size = try await calculateSize(at: container.containerURL)
-            
-            if container.storageBookMark == nil {
-                containersSize += size
-            }
-            containerDetails.append(
-                LCAppStorageContainerItem(
-                    id: UUID(),
-                    name: container.name,
-                    size: size,
-                    isExternalContainer: container.storageBookMark != nil
-                )
-            )
-        }
-
-
-        let bundleSize: Int64?
-        if let bundlePath = input.appInfo.bundlePath() {
-            bundleSize = try await calculateSize(at: URL(fileURLWithPath: bundlePath))
-        } else {
-            bundleSize = nil
-        }
-        
-        let totalSize: Int64
-        if input.appInfo is BuiltInSideStoreAppInfo {
-            totalSize = containersSize
-        } else {
-            totalSize = (bundleSize ?? 0) + containersSize
-        }
-
-        return LCAppStorageItem(
-            id: UUID(),
-            appModel: input,
-            bundleSize: bundleSize,
-            containersSize: containersSize,
-            totalSize: totalSize,
-            containerDetails: containerDetails
-        )
-    }
-
-    nonisolated private static func calculateAppItems(
-        from inputs: [LCAppModel]
-    ) async throws -> [LCAppStorageItem] {
-        var appItems: [LCAppStorageItem] = []
-        appItems.reserveCapacity(inputs.count)
-
-        try await withThrowingTaskGroup(of: LCAppStorageItem.self) { group in
-            for input in inputs {
+    nonisolated private static func scanDirectories(_ directories: [Directory]) async throws -> [Int64] {
+        try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
+            var sizes = Array(repeating: Int64(0), count: directories.count)
+            var pending = directories.enumerated().makeIterator()
+            func enqueueNext() {
+                guard let (index, directory) = pending.next() else { return }
                 group.addTask(priority: .utility) {
-                    try await calculateAppItem(
-                        from: input
-                    )
+                    try Task.checkCancellation()
+                    let accessed = directory.scopedURL?.startAccessingSecurityScopedResource() == true
+                    defer {
+                        if accessed { directory.scopedURL?.stopAccessingSecurityScopedResource() }
+                    }
+                    return (index, try calculateSize(at: directory.url))
                 }
             }
-
-            for try await item in group {
-                appItems.append(item)
+            // Limit concurrent file enumerators even with hundreds of installed apps.
+            let workers = min(directories.count, ProcessInfo.processInfo.activeProcessorCount, 8)
+            for _ in 0..<workers { enqueueNext() }
+            while let (index, size) = try await group.next() {
+                sizes[index] = size
+                enqueueNext()
             }
-        }
-
-        return appItems.sorted {
-            if $0.totalSize == $1.totalSize {
-                return ($0.appModel.displayName).localizedCaseInsensitiveCompare($1.appModel.displayName) == .orderedAscending
-            }
-            return $0.totalSize > $1.totalSize
+            return sizes
         }
     }
 
-    nonisolated private static func calculateCombinedSize(of urls: [URL]) async throws -> Int64 {
-        try await withThrowingTaskGroup(of: Int64.self) { group in
-            for url in uniquePaths(urls) {
-                group.addTask(priority: .utility) {
-                    try await calculateSize(at: url)
-                }
-            }
-
-            var totalSize: Int64 = 0
-            for try await size in group {
-                totalSize += size
-            }
-            return totalSize
-        }
-    }
-
-    nonisolated private static func uniquePaths(_ urls: [URL]) -> [URL] {
-        var seenPaths = Set<String>()
-        var uniqueURLs: [URL] = []
-
-        for url in urls {
-            let standardizedPath = url.standardizedFileURL.path
-            guard seenPaths.insert(standardizedPath).inserted else {
-                continue
-            }
-            uniqueURLs.append(url)
-        }
-
-        return uniqueURLs
-    }
-
-    nonisolated private static func calculateLooseRootsResidual(roots: [URL], excludedDirNames: Set<String>) async throws -> Int64 {
+    nonisolated private static func calculateOtherSize(excluding consumedPaths: Set<String>) async throws -> Int64 {
         let fm = FileManager.default
         var total: Int64 = 0
-        for root in uniquePaths(roots) {
-            guard let contents = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: []) else {
-                continue
-            }
+        if let libraryPath = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first {
+            total = (try? calculateSize(at: libraryPath)) ?? 0
+        }
+        let excludedDirNames: Set<String> = ["Applications", "Data", "Tweaks"]
+        var seen = Set<String>()
+        for root in [LCPath.docPath, LCPath.lcGroupDocPath] where seen.insert(root.standardized.path).inserted {
+            try Task.checkCancellation()
+            guard let contents = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: []) else { continue }
             for item in contents {
                 try Task.checkCancellation()
-                if excludedDirNames.contains(item.lastPathComponent) {
+                if excludedDirNames.contains(item.lastPathComponent) || consumedPaths.contains(item.standardized.path) {
                     continue
                 }
-                total += (try? await calculateSize(at: item)) ?? 0
+                total += (try? calculateSize(at: item)) ?? 0
             }
         }
         return total
     }
 
-    nonisolated private static func calculateSize(at url: URL) async throws -> Int64 {
+    nonisolated private static func calculateSize(at url: URL) throws -> Int64 {
         let fileManager = FileManager.default
         let resourceKeys: Set<URLResourceKey> = [
             .isRegularFileKey,
@@ -291,7 +220,7 @@ final class LCStorageManagementModel: ObservableObject {
             .fileAllocatedSizeKey,
             .fileSizeKey
         ]
-        if let rootValues = try? url.resourceValues(forKeys: resourceKeys),
+        if !url.hasDirectoryPath, let rootValues = try? url.resourceValues(forKeys: resourceKeys),
            rootValues.isRegularFile == true {
             let fileSize = rootValues.totalFileAllocatedSize
                 ?? rootValues.fileAllocatedSize
@@ -309,19 +238,19 @@ final class LCStorageManagementModel: ObservableObject {
         }
 
         var totalSize: Int64 = 0
-        for case let fileURL as URL in enumerator {
+        // Read the prefetched values directly without constructing a Swift
+        // URLResourceValues dictionary for every file in a large container.
+        for case let fileURL as NSURL in enumerator {
             try Task.checkCancellation()
+            var regular: AnyObject?
+            try fileURL.getResourceValue(&regular, forKey: .isRegularFileKey)
+            guard (regular as? NSNumber)?.boolValue == true else { continue }
 
-            let resourceValues = try fileURL.resourceValues(forKeys: resourceKeys)
-            guard resourceValues.isRegularFile == true else {
-                continue
-            }
-
-            let fileSize = resourceValues.totalFileAllocatedSize
-                ?? resourceValues.fileAllocatedSize
-                ?? resourceValues.fileSize
-                ?? 0
-            totalSize += Int64(fileSize)
+            var bytes: AnyObject?
+            try fileURL.getResourceValue(&bytes, forKey: .totalFileAllocatedSizeKey)
+            if bytes == nil { try fileURL.getResourceValue(&bytes, forKey: .fileAllocatedSizeKey) }
+            if bytes == nil { try fileURL.getResourceValue(&bytes, forKey: .fileSizeKey) }
+            totalSize += (bytes as? NSNumber)?.int64Value ?? 0
         }
 
         return totalSize

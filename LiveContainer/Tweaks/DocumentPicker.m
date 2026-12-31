@@ -39,7 +39,7 @@ void LCDocumentPickerHooksInit(void) {
                 hostHookInstalled = YES;
             }
         }
-        LCDebugLog(@"DocumentPicker", @"core hooks installed inbox=%d hostFix=%d hostHookInstalled=%d",
+        LCLaunchLog(@"DocumentPicker", @"core hooks installed inbox=%d hostFix=%d hostHookInstalled=%d",
                    fixFilePicker, fixHostIdentity, hostHookInstalled);
     });
 }

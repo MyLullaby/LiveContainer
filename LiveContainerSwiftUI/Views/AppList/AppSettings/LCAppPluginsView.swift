@@ -136,7 +136,7 @@ struct LCAppPluginsView: View {
 
     private func confirmVisibility() {
         guard !busy, !model.isAppRunning, !model.isSigningInProgress else { return }
-        for container in model.appInfo.containers {
+        for container in model.uiContainers {
             if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
                 message = "请先退出正在运行的应用，再确认隐藏插件。"
                 return

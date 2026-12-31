@@ -66,6 +66,92 @@ struct LCGuestBackupRestoreResult {
     let restoredTweakFolderURL: URL?
 }
 
+// Keep replaced directories on their original volume until the staged app is
+// installed. A throwing copy or final bundle replacement unwinds in reverse order.
+struct LCGuestRestoreTransaction {
+    private struct Change {
+        let target: URL
+        let previous: URL?
+        // A removal leaves the path vacant. Only a replacement owns an item here.
+        let installedID: NSObjectProtocol?
+    }
+    private var changes: [Change] = []
+    private let fm = FileManager.default
+
+    private func previousURL(for target: URL) -> URL {
+        target.deletingLastPathComponent().appendingPathComponent(".LCPrevious-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    private func identifier(of item: URL) throws -> NSObjectProtocol {
+        var url = item
+        url.removeCachedResourceValue(forKey: .fileResourceIdentifierKey)
+        guard let id = try url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else {
+            throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        return id
+    }
+
+    mutating func replace(_ target: URL, with staged: URL) throws {
+        let installedID = try identifier(of: staged)
+        let original: URL?
+        if fm.fileExists(atPath: target.path) {
+            let previous = previousURL(for: target)
+            _ = try fm.replaceItemAt(target, withItemAt: staged, backupItemName: previous.lastPathComponent,
+                                     options: [.usingNewMetadataOnly, .withoutDeletingBackupItem])
+            original = previous
+        } else {
+            try fm.moveItem(at: staged, to: target)
+            original = nil
+        }
+        changes.append(Change(target: target, previous: original, installedID: installedID))
+    }
+
+    mutating func remove(_ target: URL) throws {
+        let previous = previousURL(for: target)
+        try fm.moveItem(at: target, to: previous)
+        changes.append(Change(target: target, previous: previous, installedID: nil))
+    }
+
+    func rollback() throws {
+        var failures: [String] = []
+        for change in changes.reversed() {
+            do {
+                // Another LC may have recreated this path. Never replace or remove its item.
+                let installed = change.installedID != nil && fm.fileExists(atPath: change.target.path)
+                if installed, let id = change.installedID, !id.isEqual(try identifier(of: change.target)) {
+                    throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: change.target.path])
+                }
+                if let previous = change.previous {
+                    if installed {
+                        _ = try fm.replaceItemAt(change.target, withItemAt: previous, options: .usingNewMetadataOnly)
+                    } else {
+                        try fm.moveItem(at: previous, to: change.target)
+                    }
+                } else if installed {
+                    try fm.removeItem(at: change.target)
+                }
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+        if !failures.isEmpty {
+            throw LCPluginError("恢复失败，部分目录未能回滚。\(failures.joined(separator: "\n"))")
+        }
+    }
+
+    func finish() throws {
+        var failures: [String] = []
+        for change in changes {
+            guard let previous = change.previous else { continue }
+            do { try fm.removeItem(at: previous) }
+            catch { failures.append(error.localizedDescription) }
+        }
+        if !failures.isEmpty {
+            throw LCPluginError("应用已安装，但未能清理部分恢复临时目录。\(failures.joined(separator: "\n"))")
+        }
+    }
+}
+
 extension LCUtils {
     public static let appGroupUserDefault = UserDefaults.init(suiteName: LCSharedUtils.appGroupID()) ?? UserDefaults.standard
     private static let backupDirectoryName = "LCBackup"
@@ -78,7 +164,7 @@ extension LCUtils {
     ]
 
     static func isSafeSinglePathComponent(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
     }
 
     /// Recursively copies regular files, directories, and in-root symlinks while skipping
@@ -100,18 +186,23 @@ extension LCUtils {
         }
         let realRootPrefix = realSourceRootPath.hasSuffix("/") ? realSourceRootPath : realSourceRootPath + "/"
         let enumerationRoot = URL(fileURLWithPath: realSourceRootPath, isDirectory: true)
+        let merging = fm.fileExists(atPath: destDir.path)
         try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
-        guard let enumerator = fm.enumerator(
-            at: enumerationRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: []
-        ) else {
-            return
+        var enumerationError: Error?
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard let enumerator = fm.enumerator(at: enumerationRoot, includingPropertiesForKeys: Array(keys),
+                                              options: [], errorHandler: { _, error in
+            enumerationError = error
+            return false
+        }) else {
+            throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: sourceDir])
         }
 
+        // The enumerator visits each directory before its children. The staging
+        // tree is normally new, so avoid two filesystem operations per file.
         for case let itemURL as URL in enumerator {
-            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            let values = try itemURL.resourceValues(forKeys: keys)
             let itemPath = itemURL.path
             let relativePath: String
             if itemPath.hasPrefix(realRootPrefix) {
@@ -131,24 +222,23 @@ extension LCUtils {
                     continue
                 }
             }
-            let targetURL = destDir.appendingPathComponent(relativePath)
+            let targetURL = destDir.appendingPathComponent(relativePath, isDirectory: values.isDirectory == true)
 
             if values.isSymbolicLink == true {
                 let resolvedTarget = itemURL.resolvingSymlinksInPath().path
                 if resolvedTarget == resolvedSourceRoot.path || resolvedTarget.hasPrefix(rootPrefix) {
                     let rawDest = try fm.destinationOfSymbolicLink(atPath: itemPath)
-                    try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? fm.removeItem(at: targetURL)
+                    if merging { try? fm.removeItem(at: targetURL) }
                     try fm.createSymbolicLink(atPath: targetURL.path, withDestinationPath: rawDest)
                 }
             } else if values.isDirectory == true {
                 try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
             } else if values.isRegularFile == true {
-                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? fm.removeItem(at: targetURL)
+                if merging { try? fm.removeItem(at: targetURL) }
                 try fm.copyItem(at: itemURL, to: targetURL)
             }
         }
+        if let enumerationError { throw enumerationError }
     }
 
     private static func unpatchExecutable(at url: URL, originalAlignments: NSMutableDictionary?) throws {
@@ -497,24 +587,32 @@ extension LCUtils {
         }
     }
 
-    static func readGuestBackupManifest(in payloadURL: URL) -> LCGuestBackupManifest? {
-        let manifestURL = payloadURL
-            .appendingPathComponent(backupDirectoryName)
-            .appendingPathComponent(backupManifestName)
-        guard let data = try? Data(contentsOf: manifestURL),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+    static func readGuestBackupManifest(in payloadURL: URL) throws -> LCGuestBackupManifest? {
+        let backup = payloadURL.appendingPathComponent(backupDirectoryName, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: backup.path) else { return nil }
+        let data = try Data(contentsOf: backup.appendingPathComponent(backupManifestName, isDirectory: false))
+        guard let dict = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let formatVersion = dict["formatVersion"] as? Int, formatVersion >= 1 else {
-            return nil
+            throw CocoaError(.fileReadCorruptFile)
         }
-        let rawContainers = dict["containers"] as? [[String: Any]] ?? []
-        let containers = rawContainers.compactMap { entry -> LCGuestBackupContainerEntry? in
+        func requireDirectory(_ parent: String, _ name: String) throws {
+            let url = backup.appendingPathComponent(parent, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+            guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        guard let rawContainers = dict["containers"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        var folders = Set<String>()
+        let containers = try rawContainers.map { entry -> LCGuestBackupContainerEntry in
             guard let folderName = entry["folderName"] as? String,
-                  isSafeSinglePathComponent(folderName) else {
-                return nil
+                  isSafeSinglePathComponent(folderName), folders.insert(folderName).inserted else {
+                throw CocoaError(.fileReadCorruptFile)
             }
             let name = (entry["name"] as? String) ?? folderName
             let hasData = (entry["hasData"] as? Bool) ?? true
             let hasManagedKeychain = (entry["hasManagedKeychain"] as? Bool) ?? false
+            if hasData { try requireDirectory("Containers", folderName) }
+            if hasManagedKeychain { try requireDirectory("ManagedKeychains", folderName) }
             return LCGuestBackupContainerEntry(
                 folderName: folderName,
                 name: name,
@@ -524,6 +622,14 @@ extension LCUtils {
         }
         let appGroupIDs = (dict["appGroupIDs"] as? [String] ?? []).filter {
             isSafeSinglePathComponent($0) && $0 != LCSharedUtils.appGroupID()
+        }
+        for id in appGroupIDs { try requireDirectory("AppGroups", id) }
+        if let name = dict["tweakFolderName"] as? String {
+            guard isSafeSinglePathComponent(name) else { throw CocoaError(.fileReadCorruptFile) }
+            try requireDirectory("TweakFolder", name)
+        }
+        if let sourceID = dict["sourceLCBundleId"] as? String, !isSafeSinglePathComponent(sourceID) {
+            throw CocoaError(.fileReadCorruptFile)
         }
         return LCGuestBackupManifest(
             formatVersion: formatVersion,
@@ -558,7 +664,8 @@ extension LCUtils {
         manifest: LCGuestBackupManifest,
         to appInfo: LCAppInfo,
         replacing appToReplace: LCAppModel?,
-        hasOtherSameBundleIdApp: Bool
+        hasOtherSameBundleIdApp: Bool,
+        transaction: inout LCGuestRestoreTransaction
     ) throws -> LCGuestBackupRestoreResult {
         let fm = FileManager.default
         let backupRoot = payloadURL.appendingPathComponent(backupDirectoryName)
@@ -573,10 +680,9 @@ extension LCUtils {
             : LCPath.docPath.deletingLastPathComponent().path
         try fm.createDirectory(at: dataRoot, withIntermediateDirectories: true)
 
-        let ownedFolders = Set(appToReplace?.appInfo.containers.map(\.folderName) ?? [])
+        let ownedFolders = appToReplace.map(LCAppDataRemoval.privateFolders(of:)) ?? []
         var folderNameMap: [String: String] = [:]
         var restoredContainerDicts: [[String: Any]] = []
-        var restoredContainerURLs: [URL] = []
 
         // If installing as a second copy alongside an existing app with the same bundle ID,
         // isolate restored AppGroups per container instead of overwriting the existing app's shared AppGroup.
@@ -596,20 +702,19 @@ extension LCUtils {
 
             let targetContainerURL = dataRoot.appendingPathComponent(targetFolderName)
             let sourceContainerURL = containersSourceRoot.appendingPathComponent(entry.folderName)
-            if entry.hasData, fm.fileExists(atPath: sourceContainerURL.path) {
-                let stagedContainer = dataRoot.appendingPathComponent(".LCRestore-\(UUID().uuidString)")
+            if entry.hasData || !fm.fileExists(atPath: targetContainerURL.path) {
+                let stagedContainer = dataRoot.appendingPathComponent(".LCRestore-\(UUID().uuidString)", isDirectory: true)
                 defer { try? fm.removeItem(at: stagedContainer) }
-                try copyDirectorySafely(from: sourceContainerURL, to: stagedContainer)
-                if fm.fileExists(atPath: targetContainerURL.path) {
-                    try fm.removeItem(at: targetContainerURL)
+                if entry.hasData {
+                    try copyDirectorySafely(from: sourceContainerURL, to: stagedContainer)
+                } else {
+                    try fm.createDirectory(at: stagedContainer, withIntermediateDirectories: false)
                 }
-                try fm.moveItem(at: stagedContainer, to: targetContainerURL)
-            } else {
-                try fm.createDirectory(at: targetContainerURL, withIntermediateDirectories: true)
+                try transaction.replace(targetContainerURL, with: stagedContainer)
             }
 
             // Align NSUserDefaults plist filename when doUseLCBundleId is enabled across different LC bundle IDs.
-            if manifest.doUseLCBundleId,
+            if entry.hasData, manifest.doUseLCBundleId,
                let sourceLCBundleId = manifest.sourceLCBundleId, !sourceLCBundleId.isEmpty,
                let targetLCBundleId = Bundle.main.bundleIdentifier, !targetLCBundleId.isEmpty,
                sourceLCBundleId != targetLCBundleId {
@@ -618,9 +723,9 @@ extension LCUtils {
                 let newPrefs = prefsDir.appendingPathComponent("\(targetLCBundleId).plist")
                 if fm.fileExists(atPath: oldPrefs.path) {
                     if fm.fileExists(atPath: newPrefs.path) {
-                        try? fm.removeItem(at: newPrefs)
+                        try fm.removeItem(at: newPrefs)
                     }
-                    try? fm.moveItem(at: oldPrefs, to: newPrefs)
+                    try fm.moveItem(at: oldPrefs, to: newPrefs)
                 }
             }
 
@@ -631,20 +736,17 @@ extension LCUtils {
                 owner: keychainOwner
             ) {
                 let sourceKeychainURL = keychainsSourceRoot.appendingPathComponent(entry.folderName)
-                if entry.hasManagedKeychain, fm.fileExists(atPath: sourceKeychainURL.path) {
+                if entry.hasManagedKeychain {
                     try fm.createDirectory(at: targetKeychainURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let stagedKeychain = targetKeychainURL.deletingLastPathComponent()
                         .appendingPathComponent(".LCKeychainRestore-\(UUID().uuidString)")
                     defer { try? fm.removeItem(at: stagedKeychain) }
                     try copyDirectorySafely(from: sourceKeychainURL, to: stagedKeychain, skipTransientKeychainFiles: true)
-                    if fm.fileExists(atPath: targetKeychainURL.path) {
-                        try fm.removeItem(at: targetKeychainURL)
-                    }
-                    try fm.moveItem(at: stagedKeychain, to: targetKeychainURL)
+                    try transaction.replace(targetKeychainURL, with: stagedKeychain)
                     LCManagedKeychainAdaptAfterRestore(targetKeychainURL)
                 } else if fm.fileExists(atPath: targetKeychainURL.path) {
                     // Prevent stale credentials from an overwritten container leaking into this container.
-                    try fm.removeItem(at: targetKeychainURL)
+                    try transaction.remove(targetKeychainURL)
                 }
             }
 
@@ -662,14 +764,12 @@ extension LCUtils {
                         try copyDirectorySafely(from: sourceGroupURL, to: destGroupURL)
                     }
                     containerPlist["isolateAppGroup"] = true
-                    if let data = try? PropertyListSerialization.data(fromPropertyList: containerPlist, format: .binary, options: 0) {
-                        try? data.write(to: containerPlistURL, options: .atomic)
-                    }
+                    let data = try PropertyListSerialization.data(fromPropertyList: containerPlist, format: .binary, options: 0)
+                    try data.write(to: containerPlistURL, options: .atomic)
                 }
             }
 
             folderNameMap[entry.folderName] = targetFolderName
-            restoredContainerURLs.append(targetContainerURL)
             restoredContainerDicts.append([
                 "folderName": targetFolderName,
                 "name": entry.name
@@ -687,10 +787,7 @@ extension LCUtils {
                 let stagedGroup = targetAppGroupRoot.appendingPathComponent(".LCAppGroupRestore-\(UUID().uuidString)")
                 defer { try? fm.removeItem(at: stagedGroup) }
                 try copyDirectorySafely(from: sourceGroupURL, to: stagedGroup)
-                if fm.fileExists(atPath: targetGroupURL.path) {
-                    try fm.removeItem(at: targetGroupURL)
-                }
-                try fm.moveItem(at: stagedGroup, to: targetGroupURL)
+                try transaction.replace(targetGroupURL, with: stagedGroup)
             }
         }
 
@@ -711,25 +808,27 @@ extension LCUtils {
                 let stagedTweak = tweakBase.appendingPathComponent(".LCTweakRestore-\(UUID().uuidString)")
                 defer { try? fm.removeItem(at: stagedTweak) }
                 try copyDirectorySafely(from: sourceTweakURL, to: stagedTweak)
-                if fm.fileExists(atPath: targetTweakURL.path) {
-                    try fm.removeItem(at: targetTweakURL)
-                }
-                try fm.moveItem(at: stagedTweak, to: targetTweakURL)
-                appInfo.tweakFolder = targetTweakName
+                try transaction.replace(targetTweakURL, with: stagedTweak)
                 restoredTweakFolderName = targetTweakName
                 restoredTweakFolderURL = targetTweakURL
             }
         }
 
-        if !restoredContainerDicts.isEmpty {
-            appInfo.containerInfo = restoredContainerDicts
-            if let defaultFolder = manifest.defaultDataFolder,
-               let mappedDefault = folderNameMap[defaultFolder] {
-                appInfo.dataUUID = mappedDefault
-            } else if let firstFolder = restoredContainerDicts.first?["folderName"] as? String {
-                appInfo.dataUUID = firstFolder
+        if !restoredContainerDicts.isEmpty || restoredTweakFolderName != nil {
+            let wasDisabled = appInfo.autoSaveDisabled
+            appInfo.autoSaveDisabled = true
+            if let restoredTweakFolderName { appInfo.tweakFolder = restoredTweakFolderName }
+            if !restoredContainerDicts.isEmpty {
+                appInfo.containerInfo = restoredContainerDicts
+                if let defaultFolder = manifest.defaultDataFolder,
+                   let mappedDefault = folderNameMap[defaultFolder] {
+                    appInfo.dataUUID = mappedDefault
+                } else if let firstFolder = restoredContainerDicts.first?["folderName"] as? String {
+                    appInfo.dataUUID = firstFolder
+                }
             }
-            appInfo.save()
+            appInfo.autoSaveDisabled = wasDisabled
+            try appInfo.writeAppInfo()
         }
 
         return LCGuestBackupRestoreResult(
@@ -1262,11 +1361,14 @@ extension LCUtils {
         }
     }
     
-    static func openSideStore(delegate: LCAppModelDelegate? = nil, urlStr: String? = nil) {
+    @MainActor private static var openingSideStore = false
+
+    @MainActor
+    static func openSideStore(delegate: LCAppModelDelegate? = nil, urlStr: String? = nil) async throws {
+        guard !openingSideStore else { throw LCPluginError("SideStore 正在启动中。") }
+        openingSideStore = true
+        defer { openingSideStore = false }
         let sideStoreApp = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared, delegate: delegate)
-        
-        Task {
-            try await sideStoreApp.runApp(multitask: false, bundleIdOverride: "builtinSideStore", urlStr: urlStr)
-        }
+        try await sideStoreApp.runApp(multitask: false, bundleIdOverride: "builtinSideStore", urlStr: urlStr)
     }
 }

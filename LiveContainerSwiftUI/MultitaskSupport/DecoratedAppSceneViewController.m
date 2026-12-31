@@ -15,42 +15,50 @@
 @property(nonatomic) CGRect originalFrame;
 @property(nonatomic) UIBarButtonItem *maximizeButton;
 @property(nonatomic) bool isAppTerminationRequested;
+@property(nonatomic) bool hasExited;
 @end
 
 @implementation DecoratedAppSceneViewController
-- (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC {
+- (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID launchURL:(NSString*)launchURL rootVC:(UIViewController*)rootVC {
     self = [super initWithNibName:nil bundle:nil];
     self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
-    [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
+    VirtualWindowsHostView *host = MultitaskDockManager.shared.windowHostingView;
+    if (!host.window) {
+        host.frame = rootVC.view.subviews.firstObject.bounds;
+        [rootVC.view.subviews.firstObject addSubview:host];
+    }
+    [host addSubview:self.view];
     [rootVC addChildViewController:self];
     
     _dataUUID = dataUUID;
     _scaleRatio = 1.0;
     _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"];
-    _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
+    _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID launchURL:launchURL delegate:self];
     self.title = windowName;
     [self setupDecoratedView];
+    [self didMoveToParentViewController:rootVC];
     
     [MultitaskDockManager.shared addRunningApp:windowName appUUID:dataUUID view:self.view];
     
+    __weak typeof(self) weakSelf = self;
     NSArray *menuItems = @[
         [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
+            UIPasteboard.generalPasteboard.string = @(weakSelf.appSceneVC.pid).stringValue;
         }],
         [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
+            AppSceneViewController *vc = weakSelf.appSceneVC;
+            if ([PiPManager.shared isPiPWithVC:vc]) {
                 [PiPManager.shared stopPiP];
             } else {
-                [PiPManager.shared startPiPWithVC:self.appSceneVC];
+                [PiPManager.shared startPiPWithVC:vc];
             }
         }],
         [UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
-            return [self scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:self.scaleRatio stepInterval:0.01];
+            return [weakSelf scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:weakSelf.scaleRatio stepInterval:0.01];
         }]
     ];
     
 
-    __weak typeof(self) weakSelf = self;
     [self.navigationItem setTitleMenuProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions){
         if(!weakSelf.appSceneVC.isAppRunning) {
             return [UIMenu menuWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) children:@[]];
@@ -241,11 +249,14 @@
 }
 
 - (void)closeWindow {
+    if (_isAppTerminationRequested) return;
     _isAppTerminationRequested = true;
-    if([_appSceneVC isAppRunning]) {
+    if (_hasExited) {
+        [self appSceneVCAppDidExit:self.appSceneVC];
+    } else if ([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
     } else {
-        [self appSceneVCAppDidExit:self.appSceneVC];
+        [_appSceneVC appTerminationCleanUp];
     }
 }
 
@@ -324,7 +335,17 @@
     }
 }
 
+- (void)finishLaunchWithPID:(NSNumber *)pid error:(NSError *)error {
+    void (^handler)(NSNumber *, NSError *) = self.pidAvailableHandler;
+    self.pidAvailableHandler = nil;
+    if (handler) handler(pid, error);
+}
+
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
+    _hasExited = true;
+    if (self.pidAvailableHandler) {
+        [self finishLaunchWithPID:nil error:[NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil]];
+    }
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested || vc.maintenanceStopRequested;
     if(isManual || skipTerminationScreen) {
@@ -332,14 +353,16 @@
         MultitaskDockManager *dock = [MultitaskDockManager shared];
         [dock removeRunningApp:self.dataUUID];
         
+        [self willMoveToParentViewController:nil];
         self.view.layer.masksToBounds = NO;
         [UIView transitionWithView:self.view duration:0.4 options:UIViewAnimationOptionTransitionCurlUp animations:^{
             self.view.hidden = YES;
         } completion:^(BOOL b){
             [self.view removeFromSuperview];
+            [self removeFromParentViewController];
         }];
         
-        if(skipTerminationScreen) {
+        if(skipTerminationScreen && self.pid > 0) {
             [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
         }
     } else {
@@ -357,6 +380,10 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         if(error) {
             [vc appTerminationCleanUp];
+            if (self.pidAvailableHandler) {
+                [self finishLaunchWithPID:nil error:error];
+                return;
+            }
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.common.error".loc message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleCancel handler:nil]];
             [alert addAction:[UIAlertAction actionWithTitle:@"lc.common.copy".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
@@ -366,9 +393,7 @@
         } else {
             self.pid = vc.pid;
             [self updateOriginalFrame];
-            if (self.pidAvailableHandler) {
-                self.pidAvailableHandler(@(self.pid), nil);
-            }
+            [self finishLaunchWithPID:@(self.pid) error:nil];
         }
     });
 }

@@ -7,82 +7,68 @@
 
 import SwiftUI
 
-public final class DownloadHelper : ObservableObject {
-    @Published var downloadProgress : Float = 0.0
-    @Published var downloadedSize : Int64 = 0
-    @Published var totalSize : Int64 = 0
-    @Published var isDownloading = false
-    @Published var cancelled = false
+@MainActor
+public final class DownloadHelper: ObservableObject {
+    // Only the progress overlay observes byte counts. Tab and app list views
+    // sharing the helper only need to update when the download starts or ends.
+    final class TransferProgress: ObservableObject {
+        @Published var sizes: (downloaded: Int64, total: Int64) = (0, 0)
+    }
+    let progress = TransferProgress()
+    @Published private(set) var isDownloading = false
     private var downloadTask: URLSessionDownloadTask?
-    private var continuation: UnsafeContinuation<(), Never>?
-    
-    func download(url: URL, to: URL) async throws {
-        var ansError: Error? = nil
+    private var delegate: DownloadDelegate?
+    private var activeID: UUID?
 
-        await MainActor.run {
-            cancelled = false
-            
-            downloadProgress = 0.0
-            downloadedSize = 0
-            totalSize = 0
-            
-            isDownloading = true
+    func download(url: URL, to destination: URL) async throws -> Bool {
+        guard !isDownloading else { throw URLError(.resourceUnavailable) }
+        guard !Task.isCancelled else { return false }
+        let id = UUID()
+        activeID = id
+        progress.sizes = (0, 0)
+        isDownloading = true
+        defer {
+            activeID = nil
+            downloadTask = nil
+            delegate = nil
+            isDownloading = false
         }
-        
-        await withUnsafeContinuation { c in
-            continuation = c
-            
-            let bgConfig = URLSessionConfiguration.background(withIdentifier: "com.livecontainer.download.\(UUID().uuidString)")
-            let session = URLSession(configuration: bgConfig, delegate: DownloadDelegate(progressCallback: { progress, downloaded, total in
-                Task{ await MainActor.run {
-                    self.downloadProgress = progress
-                    self.downloadedSize = downloaded
-                    self.totalSize = total
-                }}
-            }, completeCallback: {tempFileURL, error in
-                Task{ await MainActor.run {
-                    self.isDownloading = false
-                }}
-                if let error {
-                    print(error)
-                    ansError = error
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let delegate = DownloadDelegate(destination: destination, continuation: continuation) { [weak progress] downloaded, total in
+                    progress?.sizes = (downloaded, total)
                 }
-                if let tempFileURL {
-                    do {
-                        let fm = FileManager.default
-                        print(to)
-                        try fm.moveItem(at: tempFileURL, to: to)
-                    } catch {
-                        ansError = error
-                    }
-                }
-                if self.continuation != nil {
-                    c.resume()
-                }
-
-            }), delegateQueue: .main)
-
-            downloadTask = session.downloadTask(with: url)
-            downloadTask?.resume()
-        }
-        if let ansError {
-            throw ansError
+                self.delegate = delegate
+                let config = URLSessionConfiguration.background(withIdentifier: "com.livecontainer.download.\(id.uuidString)")
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: .main)
+                let task = session.downloadTask(with: url)
+                downloadTask = task
+                task.resume()
+                session.finishTasksAndInvalidate()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.activeID == id { self?.cancel() }
+            }
         }
     }
-    
+
     func cancel() {
-        if let continuation {
-            continuation.resume()
-        }
-        cancelled = true
-        continuation = nil
         downloadTask?.cancel()
-        isDownloading = false
+        delegate?.finish(.success(false))
     }
 }
 
 struct DownloadAlert : View {
-    @StateObject var helper : DownloadHelper
+    @ObservedObject var progress: DownloadHelper.TransferProgress
+    let cancelDownload: () -> Void
+    private static let formatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter
+    }()
+
     var body: some View {
         
         Color.black.opacity(0.2) // Semi-transparent grey background
@@ -93,13 +79,20 @@ struct DownloadAlert : View {
                 .font(.headline)
                 .padding(.top)
             
-            ProgressView(value: helper.downloadProgress, total: 1)
-                .padding()
-            
-            Text("\(formatBytes(helper.downloadedSize)) / \(formatBytes(helper.totalSize))")
-                .font(.subheadline)
-                .padding(.bottom)
-            
+            if progress.sizes.total > 0 {
+                ProgressView(value: Double(progress.sizes.downloaded), total: Double(progress.sizes.total))
+                    .padding()
+                Text("\(formatBytes(progress.sizes.downloaded)) / \(formatBytes(progress.sizes.total))")
+                    .font(.subheadline)
+                    .padding(.bottom)
+            } else {
+                ProgressView()
+                    .padding()
+                Text(formatBytes(progress.sizes.downloaded))
+                    .font(.subheadline)
+                    .padding(.bottom)
+            }
+
             Button(action: cancelDownload) {
                 Text("lc.common.cancel".loc)
                     .foregroundColor(.red)
@@ -114,77 +107,74 @@ struct DownloadAlert : View {
     }
     
     private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB] // Allow KB, MB, and GB
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
-    }
-    
-    func cancelDownload() {
-        helper.cancel()
+        Self.formatter.string(fromByteCount: bytes)
     }
 }
 
 public struct DownloadAlertModifier: ViewModifier {
-    @ObservedObject var helper : DownloadHelper
-    @State var show = false
-    
-    public func body(content: Content) -> some View {
+    @ObservedObject var helper: DownloadHelper
 
+    public func body(content: Content) -> some View {
         ZStack {
             content
-            if show {
-                DownloadAlert(helper: helper)
-                
-            }
-            
-        }
-        .onChange(of: helper.isDownloading) { newVal in
-            withAnimation(.easeInOut(duration: 0.1)) {
-                show = newVal
+            if helper.isDownloading {
+                DownloadAlert(progress: helper.progress, cancelDownload: helper.cancel)
             }
         }
+        .animation(.easeInOut(duration: 0.1), value: helper.isDownloading)
     }
 }
 
-class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
-    let progressCallback: (Float, Int64, Int64) -> Void
-    let completeCallback: (URL?, Error?) -> Void
+// Delegate methods and cancellation run on the main queue. Each request owns its
+// continuation so delayed callbacks cannot finish a subsequent download.
+@MainActor
+private final class DownloadDelegate: NSObject, @preconcurrency URLSessionDownloadDelegate {
+    private let destination: URL
+    private var continuation: CheckedContinuation<Bool, Error>?
+    private let progressCallback: (Int64, Int64) -> Void
+    private var lastProgressTime: TimeInterval = 0
 
-    init(progressCallback: @escaping (Float, Int64, Int64) -> Void,
-         completeCallback: @escaping (URL?, Error?) -> Void) {
+    init(destination: URL, continuation: CheckedContinuation<Bool, Error>, progressCallback: @escaping (Int64, Int64) -> Void) {
+        self.destination = destination
+        self.continuation = continuation
         self.progressCallback = progressCallback
-        self.completeCallback = completeCallback
+    }
+
+    func finish(_ result: Result<Bool, Error>) {
+        guard let pending = continuation else { return }
+        continuation = nil
+        pending.resume(with: result)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        let progress = Float(totalBytesWritten) / Float(totalBytesExpectedToWrite)
-        progressCallback(progress, totalBytesWritten, totalBytesExpectedToWrite)
+        guard continuation != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastProgressTime >= 0.1 || totalBytesWritten == totalBytesExpectedToWrite else { return }
+        lastProgressTime = now
+        progressCallback(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let httpResponse = downloadTask.response as? HTTPURLResponse {
-            let statusCode = httpResponse.statusCode
-
-            // Check if the status code is in the 2xx range
-            if (200...299).contains(statusCode) {
-                completeCallback(location, nil)
-            } else {
-                completeCallback(location, NSError(domain: "", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP Error: \(statusCode)"]))
-            }
-        } else {
-            completeCallback(location, NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response"]))
+        guard continuation != nil else { return }
+        guard let response = downloadTask.response as? HTTPURLResponse else {
+            finish(.failure(URLError(.badServerResponse)))
+            return
         }
-        
-
+        guard (200...299).contains(response.statusCode) else {
+            finish(.failure(NSError(domain: "LCDownload", code: response.statusCode,
+                                    userInfo: [NSLocalizedDescriptionKey: "HTTP Error: \(response.statusCode)"])))
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: location, to: destination)
+            finish(.success(true))
+        } catch {
+            finish(.failure(error))
+        }
     }
-    
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error {
-            completeCallback(nil, error)
-        } else {
 
-        }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
     }
 }
 

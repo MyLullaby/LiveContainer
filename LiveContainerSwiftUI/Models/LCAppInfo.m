@@ -8,7 +8,10 @@
 #import "../../LiveContainer/LCSharedUtils.h"
 
 
-@implementation LCAppInfo
+@implementation LCAppInfo {
+    UIColor *_decodedColor;
+    UIColor *_decodedColorDark;
+}
 
 static BOOL LCIsHostLiveContainerIdentifier(NSString *value) {
     if (![value isKindOfClass:NSString.class] || value.length == 0) {
@@ -248,6 +251,24 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     }
 }
 
+- (NSString *)bundleVersion {
+    id version = _infoPlist[@"CFBundleVersion"];
+    return [version isKindOfClass:NSString.class] ? version : nil;
+}
+
+- (BOOL)hasInstallableBundle {
+    // Existing damaged apps can still be listed for removal. A new installation
+    // must have real metadata, not the display strings used for damaged apps.
+    NSString *identifier = self.doUseLCBundleId ? _info[@"LCOrignalBundleIdentifier"] : _infoPlist[@"CFBundleIdentifier"];
+    NSString *executable = _infoPlist[@"CFBundleExecutable"];
+    if (![identifier isKindOfClass:NSString.class] || !identifier.length ||
+        ![executable isKindOfClass:NSString.class] || !executable.length ||
+        ![executable.lastPathComponent isEqualToString:executable]) return NO;
+    BOOL directory = NO;
+    NSString *path = [_bundlePath stringByAppendingPathComponent:executable];
+    return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] && !directory;
+}
+
 - (NSString*)version {
     NSString* version = _infoPlist[@"CFBundleShortVersionString"];
     if (!version) {
@@ -330,7 +351,7 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     } else {
         cachedIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconLight.png"];
     }
-    NSURL* cachedIconUrl = [NSURL fileURLWithPath:cachedIconPath];
+    NSURL* cachedIconUrl = [NSURL fileURLWithPath:cachedIconPath isDirectory:NO];
     
     if([NSFileManager.defaultManager fileExistsAtPath:cachedIconPath]) {
         CGImageRef imageRef = loadCGImageFromURL(cachedIconUrl);
@@ -342,8 +363,10 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     
     // generate and save icon cache to disk
     if(!uiIcon) {
-        uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:isDarkIcon hasBorder:YES];
-        saveCGImage([uiIcon CGImage], cachedIconUrl);
+        uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath isDirectory:YES] style:isDarkIcon hasBorder:YES];
+        if (uiIcon.CGImage) {
+            saveCGImage(uiIcon.CGImage, cachedIconUrl);
+        }
     }
     
     // cache icon to memory
@@ -371,7 +394,7 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     } else {
         cachedIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconSBLight.png"];
     }
-    NSURL* cachedIconUrl = [NSURL fileURLWithPath:cachedIconPath];
+    NSURL* cachedIconUrl = [NSURL fileURLWithPath:cachedIconPath isDirectory:NO];
     
     if([NSFileManager.defaultManager fileExistsAtPath:cachedIconPath]) {
         CGImageRef imageRef = loadCGImageFromURL(cachedIconUrl);
@@ -382,9 +405,9 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     }
     
     if(!uiIcon) {
-        uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:isDarkIcon hasBorder:NO];
-        if(uiIcon) {
-            saveCGImage([uiIcon CGImage], cachedIconUrl);
+        uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath isDirectory:YES] style:isDarkIcon hasBorder:NO];
+        if (uiIcon.CGImage) {
+            saveCGImage(uiIcon.CGImage, cachedIconUrl);
         }
     }
     
@@ -406,8 +429,12 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     [NSFileManager.defaultManager removeItemAtPath:darkModeIconPath error:nil];
     [NSFileManager.defaultManager removeItemAtPath:sbLightModeIconPath error:nil];
     [NSFileManager.defaultManager removeItemAtPath:sbDarkModeIconPath error:nil];
-    [self setCachedColor:nil];
-    [self setCachedColorDark:nil];
+    _decodedColor = nil;
+    _decodedColorDark = nil;
+    if (_info[@"cachedColor"] || _info[@"cachedColorDark"]) {
+        [_info removeObjectsForKeys:@[@"cachedColor", @"cachedColorDark"]];
+        [self save];
+    }
     _cachedIcon = nil;
     _cachedIconDark = nil;
     _cachedSpringBoardIcon = nil;
@@ -476,9 +503,14 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
 
 - (void)save {
     if(!_autoSaveDisabled) {
-        [_info writeBinToFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", _bundlePath] atomically:YES];
+        [self writeAppInfoWithError:NULL];
     }
+}
 
+- (BOOL)writeAppInfoWithError:(NSError **)error {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:_info format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
+    return data && [data writeToFile:[_bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]
+                             options:NSDataWritingAtomic error:error];
 }
 
 - (void)patchExecAndSignIfNeedWithCompletionHandler:(void(^)(bool success, NSString* errorInfo))completetionHandler progressHandler:(void(^)(NSProgress* progress))progressHandler forceSign:(BOOL)forceSign {
@@ -727,8 +759,7 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
         return cachedMode.unsignedIntegerValue;
     }
 
-    NSError *error = nil;
-    NSNumber *mode = LCGetDefaultClassicMode([NSURL fileURLWithPath:self.bundlePath]);
+    NSNumber *mode = LCGetDefaultClassicMode([NSURL fileURLWithPath:self.bundlePath isDirectory:YES]);
 
     _info[@"LCClassicModeCache"] = @{
         @"defaultClassicMode": mode,
@@ -955,73 +986,54 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
 }
 
 - (MultitaskSpecified)multitaskSpecified {
-    return (LCOrientationLock) [((NSNumber*) _info[@"MultitaskSpecified"]) intValue];
+    return (MultitaskSpecified)[_info[@"MultitaskSpecified"] integerValue];
 }
 - (void)setMultitaskSpecified:(MultitaskSpecified)multitaskSpecified {
     _info[@"MultitaskSpecified"] = [NSNumber numberWithInt:(int) multitaskSpecified];
     [self save];
 }
 
-- (UIColor*)cachedColor {
-    if(_info[@"cachedColor"] != nil) {
-        NSData *colorData = _info[@"cachedColor"];
-        NSError* error;
-        UIColor *color = [NSKeyedUnarchiver unarchivedObjectOfClass:UIColor.class fromData:colorData error:&error];
-        if (!error) {
-            return color;
-        } else {
-            NSLog(@"[LC] failed to get color %@", error);
-            return nil;
-        }
-    } else {
-        return nil;
-    }
+- (UIColor *)decodeColorForKey:(NSString *)key {
+    NSData *data = _info[key];
+    if (!data) return nil;
+    NSError *error = nil;
+    UIColor *color = [NSKeyedUnarchiver unarchivedObjectOfClass:UIColor.class fromData:data error:&error];
+    if (error) NSLog(@"[LC] failed to get color %@", error);
+    return color;
 }
 
-- (void)setCachedColor:(UIColor*) color {
-    if(color == nil) {
-        _info[@"cachedColor"] = nil;
-    } else {
-        NSError* error;
-        NSData *colorData = [NSKeyedArchiver archivedDataWithRootObject:color requiringSecureCoding:YES error:&error];
-        [_info setObject:colorData forKey:@"cachedColor"];
-        if(error) {
+- (BOOL)storeColor:(UIColor *)color forKey:(NSString *)key {
+    if (color) {
+        NSError *error = nil;
+        NSData *data = [NSKeyedArchiver archivedDataWithRootObject:color requiringSecureCoding:YES error:&error];
+        if (!data) {
             NSLog(@"[LC] failed to set color %@", error);
+            return NO;
         }
-
+        _info[key] = data;
+    } else {
+        [_info removeObjectForKey:key];
     }
     [self save];
+    return YES;
 }
 
-- (UIColor*)cachedColorDark {
-    if(_info[@"cachedColorDark"] != nil) {
-        NSData *colorData = _info[@"cachedColorDark"];
-        NSError* error;
-        UIColor *color = [NSKeyedUnarchiver unarchivedObjectOfClass:UIColor.class fromData:colorData error:&error];
-        if (!error) {
-            return color;
-        } else {
-            NSLog(@"[LC] failed to get color %@", error);
-            return nil;
-        }
-    } else {
-        return nil;
-    }
+- (UIColor *)cachedColor {
+    if (!_decodedColor) _decodedColor = [self decodeColorForKey:@"cachedColor"];
+    return _decodedColor;
 }
 
-- (void)setCachedColorDark:(UIColor*)color {
-    if(color == nil) {
-        _info[@"cachedColorDark"] = nil;
-    } else {
-        NSError* error;
-        NSData *colorData = [NSKeyedArchiver archivedDataWithRootObject:color requiringSecureCoding:YES error:&error];
-        [_info setObject:colorData forKey:@"cachedColorDark"];
-        if(error) {
-            NSLog(@"[LC] failed to set color %@", error);
-        }
+- (void)setCachedColor:(UIColor *)color {
+    if ([self storeColor:color forKey:@"cachedColor"]) _decodedColor = color;
+}
 
-    }
-    [self save];
+- (UIColor *)cachedColorDark {
+    if (!_decodedColorDark) _decodedColorDark = [self decodeColorForKey:@"cachedColorDark"];
+    return _decodedColorDark;
+}
+
+- (void)setCachedColorDark:(UIColor *)color {
+    if ([self storeColor:color forKey:@"cachedColorDark"]) _decodedColorDark = color;
 }
 
 - (NSArray<NSDictionary*>* )containerInfo {

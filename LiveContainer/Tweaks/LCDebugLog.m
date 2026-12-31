@@ -34,6 +34,7 @@ typedef struct {
 static NSURL *g_iCloudSyncRootURL = nil;
 static BOOL g_ownsSecurityScope = NO;
 static NSString *g_iCloudFileName = nil;
+static NSString *g_launchDeviceName = nil;
 static NSDate *g_lastSyncDate = nil;
 static NSString *g_lastSyncError = nil;
 static dispatch_block_t g_pendingSyncBlock = nil;
@@ -67,7 +68,10 @@ static NSURL *LCDebugFileURL(NSString *filename) {
 
 static int LCOpenFileWithLock(NSString *filename, int flags, BOOL blockingLock) {
     NSURL *directory = LCDebugDirectory();
-    if (!directory || ![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) {
+    if (!directory) return -1;
+    struct stat info;
+    if ((stat(directory.fileSystemRepresentation, &info) != 0 || !S_ISDIR(info.st_mode)) &&
+        ![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) {
         return -1;
     }
     NSURL *url = [directory URLByAppendingPathComponent:filename isDirectory:NO];
@@ -244,18 +248,21 @@ static NSString *LCSanitizeLogFileName(NSString *rawName, NSString * _Nullable d
 }
 
 static void LCCaptureDeviceLogFileNameIfNeeded(void) {
+    __block NSString *name;
     @synchronized(LCDebugSyncLock()) {
         if (g_iCloudFileName.length > 0) {
             return;
         }
+        name = g_launchDeviceName;
     }
-    __block NSString *name = nil;
-    if (NSThread.isMainThread) {
-        name = UIDevice.currentDevice.name;
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), ^{
+    if (!name) {
+        if (NSThread.isMainThread) {
             name = UIDevice.currentDevice.name;
-        });
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                name = UIDevice.currentDevice.name;
+            });
+        }
     }
     NSString *deviceID = LCReadOrCreateDeviceShortID();
     if (deviceID.length == 0) {
@@ -265,6 +272,7 @@ static void LCCaptureDeviceLogFileNameIfNeeded(void) {
     @synchronized(LCDebugSyncLock()) {
         if (g_iCloudFileName.length == 0) {
             g_iCloudFileName = fileName;
+            g_launchDeviceName = nil;
         }
     }
 }
@@ -647,23 +655,26 @@ static void LCClearFileIfExists(NSString *filename) {
     }
 }
 
-static void LCAppendLog(NSString *category, NSString *message) {
+static NSData *LCLogLine(NSDate *date, NSString *host, NSString *guest, NSString *category, NSString *message) {
     if (message.length > 8192) {
         message = [[message substringWithRange:[message rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 8192)]] stringByAppendingString:@"…[truncated]"];
     }
     NSString *line = [NSString stringWithFormat:@"%@ [%@] host=%@ guest=%@ pid=%d %@\n",
-                      NSDate.date,
+                      date,
                       category ?: @"General",
-                      NSUserDefaults.lcAppUrlScheme ?: @"unknown",
-                      NSUserDefaults.lcGuestAppId ?: @"library",
+                      host ?: @"unknown",
+                      guest ?: @"library",
                       getpid(),
                       message ?: @""];
-    NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+    return [line dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static void LCAppendLogData(NSData *data) {
     if (!data.length) return;
 
     int fd = LCOpenDebugLog(LCUnifiedLogFilename);
     if (fd < 0) {
-        NSLog(@"%@", line);
+        NSLog(@"%@", [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
         return;
     }
     struct stat info;
@@ -671,13 +682,76 @@ static void LCAppendLog(NSString *category, NSString *message) {
         LCTrimLogInPlaceLocked(fd, info.st_size);
     }
     if (!LCWriteAll(fd, data.bytes, data.length)) {
-        NSLog(@"%@", line);
+        NSLog(@"%@", [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
     }
     close(fd);
     LCScheduleICloudSync(2.5);
 }
 
+static void LCAppendLog(NSString *category, NSString *message) {
+    LCAppendLogData(LCLogLine(NSDate.date, NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, category, message));
+}
+
+// Keep the local writer separate from potentially slow iCloud transfers. Only
+// this serial queue touches the batch. Capture timestamps and identity on the caller.
+static NSMutableData *LCLaunchBatch;
+static char LCLaunchQueueKey;
+
+static dispatch_queue_t LCLaunchLogQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        queue = dispatch_queue_create("com.livecontainer.debuglog.launch", attr);
+        dispatch_queue_set_specific(queue, &LCLaunchQueueKey, &LCLaunchQueueKey, NULL);
+    });
+    return queue;
+}
+
+static void LCWriteLaunchBatch(void) {
+    NSData *batch = LCLaunchBatch;
+    LCLaunchBatch = nil;
+    if (batch.length) LCAppendLogData(batch);
+}
+
+void LCLaunchLog(NSString *category, NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    if (NSUserDefaults.isLiveProcess || NSUserDefaults.isSideStore) {
+        LCAppendLog(category, message);
+        return;
+    }
+    NSDate *date = NSDate.date;
+    NSString *host = [NSUserDefaults.lcAppUrlScheme copy];
+    NSString *guest = [NSUserDefaults.lcGuestAppId copy];
+    NSString *label = [category copy];
+    dispatch_async(LCLaunchLogQueue(), ^{
+        NSData *line = LCLogLine(date, host, guest, label, message);
+        if (!line.length) return;
+        if (LCLaunchBatch.length + line.length > 64 * 1024) LCWriteLaunchBatch();
+        if (!LCLaunchBatch) {
+            LCLaunchBatch = [NSMutableData data];
+            // A read, clear or explicit flush can close this batch before the timer fires.
+            __weak NSMutableData *scheduledBatch = LCLaunchBatch;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC), LCLaunchLogQueue(), ^{
+                if (scheduledBatch == LCLaunchBatch) LCWriteLaunchBatch();
+            });
+        }
+        [LCLaunchBatch appendData:line];
+    });
+}
+
 @implementation LCDebugLog
+
++ (void)flushLaunchLogs {
+    if (dispatch_get_specific(&LCLaunchQueueKey)) {
+        LCWriteLaunchBatch();
+    } else {
+        dispatch_sync(LCLaunchLogQueue(), ^{ LCWriteLaunchBatch(); });
+    }
+}
 
 + (BOOL)isEnabled {
     return YES;
@@ -692,10 +766,12 @@ static void LCAppendLog(NSString *category, NSString *message) {
 }
 
 + (NSString *)readLogsWithMaxBytes:(NSUInteger)maxBytes {
+    [self flushLaunchLogs];
     return LCReadTail(LCUnifiedLogFilename, maxBytes);
 }
 
 + (BOOL)clearLogs {
+    [self flushLaunchLogs];
     int fd = LCOpenDebugLog(LCUnifiedLogFilename);
     if (fd < 0) return NO;
     BOOL success = (ftruncate(fd, 0) == 0);
@@ -729,6 +805,7 @@ static void LCAppendLog(NSString *category, NSString *message) {
 }
 
 + (unsigned long long)logFileSize {
+    [self flushLaunchLogs];
     NSURL *url = LCDebugFileURL(LCUnifiedLogFilename);
     if (!url) return 0;
     struct stat info;
@@ -743,11 +820,21 @@ static void LCAppendLog(NSString *category, NSString *message) {
 }
 
 + (nullable NSURL *)logFileURL {
+    [self flushLaunchLogs];
     return LCDebugFileURL(LCUnifiedLogFilename);
 }
 
 + (void)configureICloudSyncRootURL:(nullable NSURL *)rootURL {
-    LCCaptureDeviceLogFileNameIfNeeded();
+    // Snapshot the device name before entering the guest. The first sync can
+    // resolve the on-disk device ID without a round trip to the main queue.
+    if (rootURL && !NSUserDefaults.isLiveProcess && !NSUserDefaults.isSideStore && NSThread.isMainThread) {
+        NSString *name = UIDevice.currentDevice.name;
+        @synchronized(LCDebugSyncLock()) {
+            if (!g_iCloudFileName) g_launchDeviceName = name;
+        }
+    } else if (rootURL) {
+        LCCaptureDeviceLogFileNameIfNeeded();
+    }
     @synchronized(LCDebugSyncLock()) {
         BOOL preserveExisting = NO;
         if (rootURL && g_iCloudSyncRootURL) {
@@ -814,6 +901,7 @@ static void LCAppendLog(NSString *category, NSString *message) {
 }
 
 + (BOOL)syncToICloudNow:(NSError * _Nullable * _Nullable)error {
+    [self flushLaunchLogs];
     return LCPerformICloudSync(YES, error);
 }
 

@@ -3,8 +3,16 @@
 #include "archive.h"
 #include "archive_entry.h"
 
+// Updating NSProgress also notifies the parent Progress and the SwiftUI observer.
+// Keep exact byte totals locally and publish at most 200 intermediate updates.
+struct ExtractionProgress {
+    int64_t written;
+    int64_t published;
+    int64_t interval;
+};
+
 static int
-copy_data(struct archive *ar, struct archive *aw, NSProgress *progress)
+copy_data(struct archive *ar, struct archive *aw, NSProgress *progress, struct ExtractionProgress *bytes)
 {
   int r;
   const void *buff;
@@ -15,14 +23,20 @@ copy_data(struct archive *ar, struct archive *aw, NSProgress *progress)
     r = archive_read_data_block(ar, &buff, &size, &offset);
     if (r == ARCHIVE_EOF)
       return (ARCHIVE_OK);
-    if (r < ARCHIVE_OK)
-      return (r);
-    r = archive_write_data_block(aw, buff, size, offset);
     if (r < ARCHIVE_OK) {
-      fprintf(stderr, "%s\n", archive_error_string(aw));
+      if (archive_error_string(ar)) fprintf(stderr, "%s\n", archive_error_string(ar));
       return (r);
     }
-    progress.completedUnitCount += size;
+    r = archive_write_data_block(aw, buff, size, offset);
+    if (r < ARCHIVE_OK) {
+      if (archive_error_string(aw)) fprintf(stderr, "%s\n", archive_error_string(aw));
+      return (r);
+    }
+    bytes->written += size;
+    if (bytes->written - bytes->published >= bytes->interval) {
+        bytes->published = bytes->written;
+        progress.completedUnitCount = bytes->written;
+    }
   }
 }
 
@@ -41,6 +55,7 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
     flags |= ARCHIVE_EXTRACT_FFLAGS;
 
     // Calculate decompressed size
+    int64_t totalBytes = 0;
     a = archive_read_new();
     archive_read_support_format_all(a);
     archive_read_support_filter_all(a);
@@ -49,17 +64,24 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         return 1;
     }
     while ((r = archive_read_next_header(a, &entry)) != ARCHIVE_EOF) {
-        if (r < ARCHIVE_OK)
+        if (r < ARCHIVE_OK && archive_error_string(a))
             fprintf(stderr, "%s\n", archive_error_string(a));
-        if (r < ARCHIVE_WARN) {
+        if (r < ARCHIVE_WARN || r == ARCHIVE_RETRY) {
             archive_read_close(a);
             archive_read_free(a);
             return 1;
         }
-        progress.totalUnitCount += archive_entry_size(entry);
+        int64_t size = archive_entry_size(entry);
+        if (size > 0 && __builtin_add_overflow(totalBytes, size, &totalBytes)) {
+            archive_read_free(a);
+            return 1;
+        }
     }
     archive_read_close(a);
     archive_read_free(a);
+
+    progress.totalUnitCount = totalBytes;
+    struct ExtractionProgress bytes = { .interval = totalBytes / 200 + 1 };
 
     // Re-open the archive and extract
     a = archive_read_new();
@@ -81,68 +103,67 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
         : [standardExtractionPath stringByAppendingString:@"/"];
 
     while ((r = archive_read_next_header(a, &entry)) != ARCHIVE_EOF) {
-        if (r == ARCHIVE_EOF)
-            break;
-        if (r < ARCHIVE_OK)
+        if (r < ARCHIVE_OK && archive_error_string(a))
             fprintf(stderr, "%s\n", archive_error_string(a));
-        if (r < ARCHIVE_WARN) {
+        if (r < ARCHIVE_WARN || r == ARCHIVE_RETRY) {
             extractError = 1;
             break;
         }
         
-        const char *entryPathC = archive_entry_pathname(entry);
-        if (!entryPathC) {
-            continue;
-        }
-        NSString* currentFile = [NSString stringWithUTF8String:entryPathC];
-        if (!currentFile) {
-            currentFile = [NSFileManager.defaultManager stringWithFileSystemRepresentation:entryPathC length:strlen(entryPathC)];
-        }
-        if (!currentFile) {
-            continue;
-        }
-        if ([currentFile hasPrefix:@"/"]) {
-            fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
-            extractError = 1;
-            break;
-        }
-        NSString* fullOutputPath = [baseExtractionURL URLByAppendingPathComponent:currentFile].standardizedURL.path;
-        if (!fullOutputPath || (![fullOutputPath isEqualToString:standardExtractionPath] && ![fullOutputPath hasPrefix:standardExtractionPrefix])) {
-            fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
-            extractError = 1;
-            break;
-        }
-        archive_entry_set_pathname(entry, fullOutputPath.fileSystemRepresentation);
-        
-        r = archive_write_header(ext, entry);
-        if (r < ARCHIVE_OK) {
-            fprintf(stderr, "%s\n", archive_error_string(ext));
-            if (r == ARCHIVE_FATAL) {
+        @autoreleasepool {
+            const char *entryPathC = archive_entry_pathname(entry);
+            if (!entryPathC) {
+                continue;
+            }
+            NSString* currentFile = [NSString stringWithUTF8String:entryPathC];
+            if (!currentFile) {
+                currentFile = [NSFileManager.defaultManager stringWithFileSystemRepresentation:entryPathC length:strlen(entryPathC)];
+            }
+            if (!currentFile) {
+                continue;
+            }
+            if ([currentFile hasPrefix:@"/"]) {
+                fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
                 extractError = 1;
                 break;
             }
-        } else if (archive_entry_size(entry) > 0) {
-            r = copy_data(a, ext, progress);
-            if (r < ARCHIVE_OK)
+            NSURL *outputURL = [baseExtractionURL URLByAppendingPathComponent:currentFile
+                                                                  isDirectory:archive_entry_filetype(entry) == AE_IFDIR];
+            NSString *fullOutputPath = outputURL.standardizedURL.path;
+            if (!fullOutputPath || (![fullOutputPath isEqualToString:standardExtractionPath] && ![fullOutputPath hasPrefix:standardExtractionPrefix])) {
+                fprintf(stderr, "Zip-slip attempt detected: %s\n", entryPathC);
+                extractError = 1;
+                break;
+            }
+            archive_entry_set_pathname(entry, fullOutputPath.fileSystemRepresentation);
+
+            r = archive_write_header(ext, entry);
+            if (r < ARCHIVE_OK && archive_error_string(ext))
                 fprintf(stderr, "%s\n", archive_error_string(ext));
-            if (r < ARCHIVE_WARN) {
+            if (r < ARCHIVE_WARN || r == ARCHIVE_RETRY) {
                 extractError = 1;
                 break;
             }
-        }
-        r = archive_write_finish_entry(ext);
-        if (r < ARCHIVE_OK)
-            fprintf(stderr, "%s\n", archive_error_string(ext));
-        if (r == ARCHIVE_FATAL) {
-            extractError = 1;
-            break;
+            if (archive_entry_size(entry) > 0 && copy_data(a, ext, progress, &bytes) != ARCHIVE_OK) {
+                extractError = 1;
+                break;
+            }
+            r = archive_write_finish_entry(ext);
+            if (r < ARCHIVE_OK && archive_error_string(ext))
+                fprintf(stderr, "%s\n", archive_error_string(ext));
+            if (r < ARCHIVE_WARN || r == ARCHIVE_RETRY) {
+                extractError = 1;
+                break;
+            }
         }
     }
     archive_read_close(a);
     archive_read_free(a);
-    archive_write_close(ext);
+    if (archive_write_close(ext) < ARCHIVE_WARN) extractError = 1;
     archive_write_free(ext);
-    
+    if (!extractError && bytes.written != bytes.published) {
+        progress.completedUnitCount = bytes.written;
+    }
     return extractError;
 }
 

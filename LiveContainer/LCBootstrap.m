@@ -1,6 +1,7 @@
 #import "FoundationPrivate.h"
 #import "LCMachOUtils.h"
 #import "LCSharedUtils.h"
+#import "Tweaks/LCGuestLaunchMetrics.h"
 #import "Tweaks/LCGuestURLRouter.h"
 #import "Tweaks/LCDebugLog.h"
 #import "UIKitPrivate.h"
@@ -15,6 +16,7 @@
 #include <execinfo.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include "../litehook/src/litehook.h"
 #import "Tweaks/Tweaks.h"
@@ -354,8 +356,16 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     return nil;
 }
 
-static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[], NSTimeInterval bootstrapStart) {
+static void LCEnsureLaunchDirectory(NSString *path) {
+    struct stat info;
+    if (stat(path.fileSystemRepresentation, &info) == 0 && S_ISDIR(info.st_mode)) return;
+    [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
+}
+
+static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, LCGuestLaunchTarget *launchTarget,
+                               int argc, char *argv[], NSTimeInterval bootstrapStart) {
     BOOL timingEnabled = [LCDebugLog isEnabled];
+    BOOL detailedTiming = timingEnabled && !isLiveProcess && !isSideStore;
     NSString *appError = nil;
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
@@ -376,35 +386,43 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         }
     }
 
+    NSTimeInterval infoStart = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *docPath = [NSString stringWithFormat:@"%s/Documents", getenv("LC_HOME_PATH")];
     
     NSURL *appGroupFolder = nil;
     
-    NSString *bundlePath = 0;
-    if(!isSideStore) {
-        bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", docPath, selectedApp];
-    } else if (isLiveProcess) {
-        bundlePath = [[NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] path];
+    NSString *bundlePath;
+    if (!isSideStore && !isLiveProcess) {
+        // A missing selection was resolved before checking whether its container is in use.
+        if (!launchTarget && selectedContainer) {
+            launchTarget = [LCSharedUtils guestLaunchTargetForBundleId:selectedApp container:selectedContainer];
+        }
+        if (!launchTarget && selectedContainer) return @"未找到指定的应用或数据容器，请重新选择。";
+        guestAppInfo = launchTarget.info;
+        bundlePath = launchTarget.bundlePath;
+        appGroupFolder = launchTarget.sharedRoot;
+        isSharedBundle = appGroupFolder != nil;
     } else {
-        bundlePath = [[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] path];
-    }
-    
-
-    guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", bundlePath]];
-
-    // not found locally, let's look for the app in shared folder
-    if(!guestAppInfo) {
-        NSURL *appGroupPath = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
-        appGroupFolder = [appGroupPath URLByAppendingPathComponent:@"LiveContainer"];
-        bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, selectedApp];
+        if (!isSideStore) {
+            bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", docPath, selectedApp];
+        } else if (isLiveProcess) {
+            bundlePath = [[NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] path];
+        } else {
+            bundlePath = [[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] path];
+        }
         guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", bundlePath]];
-        isSharedBundle = true;
+        if (!guestAppInfo) {
+            appGroupFolder = [LCSharedUtils.appGroupPath URLByAppendingPathComponent:@"LiveContainer" isDirectory:YES];
+            bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, selectedApp];
+            guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", bundlePath]];
+            isSharedBundle = true;
+        }
     }
-    
-    if(!guestAppInfo) {
+    if (!guestAppInfo) {
         return @"App bundle not found! Unable to read LCAppInfo.plist.";
     }
+    NSTimeInterval infoEnd = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
     
     if([guestAppInfo[@"doUseLCBundleId"] boolValue] ) {
         NSMutableDictionary* infoPlist = [NSMutableDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/Info.plist", bundlePath]];
@@ -511,7 +529,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             if(![container isKindOfClass:NSDictionary.class]) {
                 continue;
             }
-            if([container[@"folderName"] isEqualToString:dataUUID]) {
+            if([dataUUID isEqual:container[@"folderName"]]) {
                 NSData* bookmarkData = container[@"bookmarkData"];
                 if(bookmarkData && [bookmarkData isKindOfClass:NSData.class]) {
                     // we will be killed by watchdog before timedout, so we set this error beforehand.
@@ -590,8 +608,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Setup directories
     NSArray *dirList = @[@"Library/Caches", @"Library/Cookies", @"Documents", @"SystemData"];
     for (NSString *dir in dirList) {
-        NSString *dirPath = [newHomePath stringByAppendingPathComponent:dir];
-        [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
+        LCEnsureLaunchDirectory([newHomePath stringByAppendingPathComponent:dir]);
     }
     
     NSString* containerInfoPath = [newHomePath stringByAppendingPathComponent:@"LCContainerInfo.plist"];
@@ -642,8 +659,9 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         method_setImplementation(class_getInstanceMethod(swiftNSProcessInfo, selector), class_getMethodImplementation(NSProcessInfo.class, selector));
     }
     
+    NSTimeInterval servicesStart = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
     // hook NSUserDefault before running libraries' initializers
-    LCDebugLog(@"Launch", @"begin build=%@ iOS=%@ liveProcess=%d shared=%d sideStore=%d hideLC=%d tweakLoaderDisabled=%d", lcMainBundle.infoDictionary[@"LCVersionInfo"], NSProcessInfo.processInfo.operatingSystemVersionString, isLiveProcess, isSharedBundle, isSideStore, [guestAppInfo[@"hideLiveContainer"] ?: @YES boolValue], [guestAppInfo[@"dontLoadTweakLoader"] ?: @YES boolValue]);
+    LCLaunchLog(@"Launch", @"begin build=%@ iOS=%@ liveProcess=%d shared=%d sideStore=%d hideLC=%d tweakLoaderDisabled=%d", lcMainBundle.infoDictionary[@"LCVersionInfo"], NSProcessInfo.processInfo.operatingSystemVersionString, isLiveProcess, isSharedBundle, isSideStore, [guestAppInfo[@"hideLiveContainer"] ?: @YES boolValue], [guestAppInfo[@"dontLoadTweakLoader"] ?: @YES boolValue]);
     NUDGuestHooksInit();
     LCDocumentPickerHooksInit();
     LCReturnToLibraryHooksInit();
@@ -855,19 +873,25 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         @"date": NSDate.date,
         @"stage": @"loadingImages"
     } mutableCopy];
-    void (^recordLaunchStage)(NSString *) = ^(NSString *stage) {
+    void (^recordLaunchStage)(NSString *, BOOL) = ^(NSString *stage, BOOL failed) {
         launchDiagnostic[@"stage"] = stage;
-        LCDebugLog(@"Launch", @"stage=%@ error=%@", stage, launchDiagnostic[@"error"] ?: @"none");
         if (![launchDiagnostic writeBinToFile:launchDiagnosticPath atomically:YES]) {
             NSLog(@"[LCBootstrap] Could not save plugin launch diagnostics");
         }
+        if (failed) {
+            [LCDebugLog flushLaunchLogs];
+            LCDebugLog(@"Launch", @"stage=%@ error=%@", stage, launchDiagnostic[@"error"] ?: @"none");
+        } else {
+            LCLaunchLog(@"Launch", @"stage=%@ error=none", stage);
+        }
     };
-    recordLaunchStage(@"loadingImages");
+    recordLaunchStage(@"loadingImages", NO);
     __block void *appHandle = 0;
     void (^dlopenBlock)(void) = ^{
         appHandle = dlopen_nolock(appExecPath, RTLD_LAZY|RTLD_GLOBAL|RTLD_FIRST);
     };
     
+    double loadCPUStart = detailedTiming ? LCLaunchThreadCPUMs() : 0;
     NSTimeInterval loadStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
     BOOL is27up = false;
     if(@available(iOS 27, *)) { is27up = true; }
@@ -887,13 +911,14 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             appError = @"dlopen: an unknown error occurred";
         }
         launchDiagnostic[@"error"] = appError;
-        recordLaunchStage(@"loadFailed");
+        recordLaunchStage(@"loadFailed", YES);
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
         return appError;
     }
     NSTimeInterval loadEnd = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
-    recordLaunchStage(@"imagesLoaded");
+    double loadThreadCPU = detailedTiming ? LCLaunchThreadCPUMs() - loadCPUStart : 0;
+    recordLaunchStage(@"imagesLoaded", NO);
     
     if([guestAppInfo[@"dontInjectTweakLoader"] ?: @YES boolValue] && ![guestAppInfo[@"dontLoadTweakLoader"] ?: @YES boolValue]) {
         tweakLoaderLoaded = true;
@@ -922,7 +947,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     BOOL threadInitializerChanged = class_getMethodImplementation(object_getClass(threadClass), @selector(initialize)) != threadInitializer;
     BOOL replayThreadInitialization = [guestAppInfo[@"replayThreadInitialization"] boolValue] && threadInitializerChanged;
-    LCDebugLog(@"ThreadInitialization", @"implementationChanged=%d replayRequested=%d", threadInitializerChanged, replayThreadInitialization);
+    LCLaunchLog(@"ThreadInitialization", @"implementationChanged=%d replayRequested=%d", threadInitializerChanged, replayThreadInitialization);
     NSString *threadDiagnosticPath = [bundlePath stringByAppendingPathComponent:@"LCThreadInitialization.plist"];
     NSMutableDictionary *threadDiagnostic = [@{
         @"date": NSDate.date,
@@ -938,21 +963,23 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (replayThreadInitialization) {
         [threadClass performSelector:@selector(initialize)];
         threadDiagnostic[@"replayCompleted"] = @YES;
-        LCDebugLog(@"ThreadInitialization", @"replayCompleted=1");
+        LCLaunchLog(@"ThreadInitialization", @"replayCompleted=1");
         if (![threadDiagnostic writeBinToFile:threadDiagnosticPath atomically:YES]) {
             NSLog(@"[LCBootstrap] Could not save thread initialization replay result");
         }
     }
 
+    NSTimeInterval bundleStart = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
     // Attempt to load the bundle. 32-bit bundle will always fail because of 32-bit main executable, so ignore it
     if (!is32bit && ![appBundle loadAndReturnError:&error]) {
         appError = error.localizedDescription;
         launchDiagnostic[@"error"] = appError;
-        recordLaunchStage(@"bundleFailed");
+        recordLaunchStage(@"bundleFailed", YES);
         NSLog(@"[LCBootstrap] loading bundle failed: %@", error);
         *path = oldPath;
         return appError;
     }
+    NSTimeInterval bundleEnd = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
     NSLog(@"[LCBootstrap] loaded bundle");
 
     // Find main()
@@ -960,7 +987,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (!appMain) {
         appError = @"Could not find the main entry point";
         launchDiagnostic[@"error"] = appError;
-        recordLaunchStage(@"entryPointMissing");
+        recordLaunchStage(@"entryPointMissing", YES);
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
         return appError;
@@ -972,21 +999,22 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Go!
     NSLog(@"[LCBootstrap] jumping to main %p", appMain);
-    recordLaunchStage(@"enteringMain");
+    recordLaunchStage(@"enteringMain", NO);
+    LCGuestLaunchMetrics *metrics = nil;
     if (timingEnabled) {
         NSTimeInterval beforeMain = NSProcessInfo.processInfo.systemUptime;
-        LCDebugLog(@"LaunchTiming", @"app=%@ bootstrapMs=%.1f preMainMs=%.1f locationMs=%.1f keychainMs=%.1f loadImagesMs=%.1f",
+        metrics = [[LCGuestLaunchMetrics alloc] initWithApp:selectedApp mainStart:beforeMain detailed:detailedTiming];
+        LCLaunchLog(@"LaunchTiming", @"app=%@ bootstrapMs=%.1f preMainMs=%.1f locationMs=%.1f keychainMs=%.1f loadImagesMs=%.1f",
                    selectedApp, bootstrapStart * 1000, (beforeMain - bootstrapStart) * 1000,
                    (locationEnd - locationStart) * 1000, keychainDuration * 1000, (loadEnd - loadStart) * 1000);
-        __block id observer = nil;
-        observer = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                NSTimeInterval active = NSProcessInfo.processInfo.systemUptime;
-                [NSNotificationCenter.defaultCenter removeObserver:observer];
-                observer = nil;
-                LCDebugLog(@"LaunchTiming", @"app=%@ activeMs=%.1f mainToActiveMs=%.1f",
-                           selectedApp, active * 1000, (active - beforeMain) * 1000);
-            }];
+        if (detailedTiming) {
+            // Adjacent, non-overlapping intervals. Together with loadImagesMs these sum to preMainMs.
+            LCLaunchLog(@"LaunchBreakdown", @"app=%@ bootstrapMs=%.1f requestMs=%.1f appInfoMs=%.1f environmentMs=%.1f servicesMs=%.1f afterImagesMs=%.1f bundleMs=%.1f entryMs=%.1f loadThreadCpuMs=%.1f",
+                        selectedApp, bootstrapStart * 1000, (infoStart - bootstrapStart) * 1000,
+                        (infoEnd - infoStart) * 1000, (servicesStart - infoEnd) * 1000, (loadStart - servicesStart) * 1000,
+                        (bundleStart - loadEnd) * 1000, (bundleEnd - bundleStart) * 1000, (beforeMain - bundleEnd) * 1000,
+                        loadThreadCPU);
+        }
     }
     int ret;
     if(!is32bit) {
@@ -996,7 +1024,8 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         char *argv32[] = {(char*)appExecPath, (char*)*path, NULL};
         ret = appMain(sizeof(argv32)/sizeof(*argv32) - 1, argv32, environ);
     }
-    recordLaunchStage(@"mainReturned");
+    [metrics invalidate];
+    recordLaunchStage(@"mainReturned", YES);
     return [NSString stringWithFormat:@"App returned from its main function with code %d.", ret];
 }
 
@@ -1017,7 +1046,7 @@ int LiveContainerMain(int argc, char *argv[]) {
     
     lcSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName: [LCSharedUtils appGroupID]];
     lcAppUrlScheme = NSBundle.mainBundle.infoDictionary[@"CFBundleURLTypes"][0][@"CFBundleURLSchemes"][0];
-    lcAppGroupPath = [[NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[NSClassFromString(@"LCSharedUtils") appGroupID]] path];
+    lcAppGroupPath = LCSharedUtils.appGroupPath.path;
     isLiveProcess = [lcAppUrlScheme isEqualToString:@"liveprocess"];
     setenv("LC_HOME_PATH", getenv("HOME"), 0);
 
@@ -1075,7 +1104,7 @@ int LiveContainerMain(int argc, char *argv[]) {
         }
     }
     // in case some weird apps remove the tmp folder
-    [NSFileManager.defaultManager createDirectoryAtPath:@(getenv("TMPDIR")) withIntermediateDirectories:YES attributes:nil error:nil];
+    LCEnsureLaunchDirectory(@(getenv("TMPDIR")));
     
     if([selectedApp isEqualToString:@"ui"]) {
         selectedApp = nil;
@@ -1097,8 +1126,14 @@ int LiveContainerMain(int argc, char *argv[]) {
         }
     }
     
-    if(selectedApp && !isSideStore && !selectedContainer) {
-        selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
+    LCGuestLaunchTarget *launchTarget = nil;
+    if (selectedApp && !isSideStore && !selectedContainer) {
+        if (isLiveProcess) {
+            selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
+        } else {
+            launchTarget = [LCSharedUtils guestLaunchTargetForBundleId:selectedApp container:nil];
+            selectedContainer = launchTarget.info[@"LCDataUUID"];
+        }
     }
     NSString* runningLC = [LCSharedUtils getContainerUsingLCSchemeWithFolderName:selectedContainer];
     // if another instance is running, we just switch to that one, these should be called after uiapplication initialized
@@ -1154,8 +1189,9 @@ int LiveContainerMain(int argc, char *argv[]) {
             lcLaunchURL = launchUrl;
             [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
         }
-        NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv, bootstrapStart);
+        NSString *appError = invokeAppMain(selectedApp, selectedContainer, launchTarget, argc, argv, bootstrapStart);
         if (appError) {
+            [LCDebugLog flushLaunchLogs];
             if(isLiveProcess) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                     NSExtensionContext *context = [NSClassFromString(@"LiveProcessHandler") extensionContext];

@@ -48,6 +48,34 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
     return [url.scheme isEqualToString:scheme] ? url : nil;
 }
 
+@implementation LCGuestLaunchTarget
+
+- (instancetype)initWithPath:(NSString *)path info:(NSDictionary *)info sharedRoot:(NSURL *)sharedRoot {
+    if (!(self = [super init])) return nil;
+    _bundlePath = path;
+    _info = info;
+    _sharedRoot = sharedRoot;
+    return self;
+}
+
+@end
+
+static BOOL LCValidLaunchFolderName(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] &&
+           [value isEqual:[value lastPathComponent]] && ![value isEqual:@"."] && ![value isEqual:@".."];
+}
+
+static BOOL LCAppHasContainer(NSDictionary *info, NSString *folder) {
+    // Older installs only have LCDataUUID. Non-default selections are in LCContainers.
+    if ([folder isEqual:info[@"LCDataUUID"]]) return YES;
+    NSArray *containers = info[@"LCContainers"];
+    if (![containers isKindOfClass:NSArray.class]) return NO;
+    for (NSDictionary *entry in containers) {
+        if ([entry isKindOfClass:NSDictionary.class] && [folder isEqual:entry[@"folderName"]]) return YES;
+    }
+    return NO;
+}
+
 @implementation LCSharedUtils
 
 + (NSURL *)managedKeychainRootForOwner:(NSString *)ownerPath {
@@ -521,10 +549,7 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
         // Attempt to restart LiveContainer with the selected guest app
         [lcUserDefaults setObject:launchBundleId forKey:@"selected"];
         [lcUserDefaults setObject:containerFolderName forKey:@"selectedContainer"];
-        bool isSharedApp = false;
-        NSBundle *appBundle = [self findBundleWithBundleId:launchBundleId isSharedAppOut:&isSharedApp];
-        NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfFile:
-            [appBundle.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]];
+        NSDictionary *appInfo = [self guestLaunchTargetForBundleId:launchBundleId container:containerFolderName].info;
         NSUInteger classicMode = [appInfo[@"classicMode"] boolValue]
             ? [appInfo[@"LCClassicModeCache"][@"defaultClassicMode"] unsignedIntegerValue]
             : 0;
@@ -651,10 +676,6 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *libraryPathUrl = [fm URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask]
         .lastObject;
-    NSURL *docPathUrl = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask]
-        .lastObject;
-    NSURL *appGroupFolder = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"LiveContainer"];
-    
     NSError *error;
     NSString *sharedAppDataFolderPath = [libraryPathUrl.path stringByAppendingPathComponent:@"SharedDocuments"];
     if(![fm fileExistsAtPath:sharedAppDataFolderPath]){
@@ -662,13 +683,16 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
     }
     // move all apps in shared folder back
     NSArray<NSString *> * sharedDataFoldersToMove = [fm contentsOfDirectoryAtPath:sharedAppDataFolderPath error:&error];
-    
+    if (!sharedDataFoldersToMove.count) return;
+
     // something went wrong with app group
-    if(!appGroupFolder && sharedDataFoldersToMove.count > 0) {
+    NSURL *appGroupFolder = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"LiveContainer" isDirectory:YES];
+    if (!appGroupFolder) {
         [lcUserDefaults setObject:@"LiveContainer was unable to move the data of shared app back because LiveContainer cannot access app group. Please check JITLess diagnose page in LiveContainer settings for more information." forKey:@"error"];
         return;
     }
     
+    NSURL *docPathUrl = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     for(int i = 0; i < [sharedDataFoldersToMove count]; ++i) {
         NSString* destPath = [appGroupFolder.path stringByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", sharedDataFoldersToMove[i]]];
         if([fm fileExistsAtPath:destPath]) {
@@ -739,6 +763,24 @@ static NSURL *LCReadShareRequest(NSURL *file, NSString *scheme) {
         [preference writeToFile:itemPath atomically:YES];
     }
     [lcUserDefaults removeObjectForKey:dataUUID];
+}
+
++ (LCGuestLaunchTarget *)guestLaunchTargetForBundleId:(NSString *)bundleId container:(NSString *)container {
+    if (!LCValidLaunchFolderName(bundleId) || (container && !LCValidLaunchFolderName(container))) return nil;
+    // A private and a shared copy can have the same relative bundle path.
+    // Keep private-first ordering and match a requested folder before choosing a copy.
+    for (int shared = 0; shared < 2; shared++) {
+        NSURL *root = shared ? [self.appGroupPath URLByAppendingPathComponent:@"LiveContainer" isDirectory:YES] : nil;
+        if (shared && !root) return nil;
+        NSString *base = shared ? root.path : [NSString stringWithFormat:@"%s/Documents", getenv("LC_HOME_PATH")];
+        NSString *path = [NSString stringWithFormat:@"%@/Applications/%@", base, bundleId];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"LCAppInfo.plist"]];
+        if (!info || (container && !LCAppHasContainer(info, container))) continue;
+        id defaultFolder = info[@"LCDataUUID"];
+        if (!container && defaultFolder && !LCValidLaunchFolderName(defaultFolder)) return nil;
+        return [[LCGuestLaunchTarget alloc] initWithPath:path info:info sharedRoot:root];
+    }
+    return nil;
 }
 
 + (NSString*)findDefaultContainerWithBundleId:(NSString*)bundleId {

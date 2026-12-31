@@ -8,7 +8,7 @@ import SwiftUI
 @preconcurrency import WebKit
 
 struct LCWebView: View {
-    @State private var webView : WebView
+    @StateObject private var webView = LCWebViewSession()
     @State private var didAppear = false
     
     @Binding var url : URL
@@ -22,10 +22,10 @@ struct LCWebView: View {
     @State private var isLoading = false
     @State private var showShareSheet = false
     
-    @State private var runAppAlert = YesNoHelper()
+    @StateObject private var runAppAlert = YesNoHelper()
     @State private var runAppAlertMsg = ""
     
-    @State private var installAppAlert = YesNoHelper()
+    @StateObject private var installAppAlert = YesNoHelper()
     @State private var installAppAlertMsg = ""
     
     @State private var errorShow = false
@@ -39,7 +39,6 @@ struct LCWebView: View {
     var itmsServicesHandler: ((String) async -> Void)?
     
     init(url: Binding<URL>, isPresent: Binding<Bool>, itmsServicesHandler: ((String) async -> Void)? = nil) {
-        self._webView = State(initialValue: WebView())
         self._url = url
         self._isPresent = isPresent
         self.itmsServicesHandler = itmsServicesHandler
@@ -51,7 +50,7 @@ struct LCWebView: View {
             ZStack {
                 // Extend the web view itself under the bars and the home indicator.
                 // Scroll insets keep the first and last page content reachable.
-                webView.withContentInsets(UIEdgeInsets(
+                WebView(session: webView, contentInsets: UIEdgeInsets(
                     top: geometry.safeAreaInsets.top + navigationBarHeight,
                     left: geometry.safeAreaInsets.leading,
                     bottom: geometry.safeAreaInsets.bottom + bottomBarHeight,
@@ -69,8 +68,8 @@ struct LCWebView: View {
         }
         .background(Color(.systemBackground))
         .onAppear {
+            if webView.delegate == nil { onViewAppear() }
             if !didAppear {
-                onViewAppear()
                 didAppear = true
                 webView.loadURL(url: url)
             }
@@ -229,22 +228,41 @@ struct LCWebView: View {
     func onViewAppear() {
         let observer = WebViewLoadObserver(loadStatus: $loadStatus, pageURL: $pageURL, canGoBack: $canGoBack, canGoForward: $canGoForward, isLoading: $isLoading, webView: webView.webView)
         let webViewDelegate = WebViewDelegate(pageTitle: $pageTitle, urlSchemeHandler: onURLSchemeDetected, universalLinkHandler: onUniversalLinkDetected)
-        webView.setDelegate(delegete: webViewDelegate)
-        webView.setObserver(observer: observer)
+        webView.observer = observer
+        webView.delegate = webViewDelegate
+        webView.webView.navigationDelegate = webViewDelegate
+        webView.dismissAlerts = { [runAppAlert, installAppAlert] in
+            runAppAlert.close(result: nil)
+            installAppAlert.close(result: nil)
+        }
     }
 
     func launchToApp(app: LCAppModel, url: URL) async {
-        let bundleId = app.appInfo.relativeBundlePath!
-        if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: app.uiDefaultDataFolder){
-            let encodedUrl = Data(url.absoluteString.utf8).base64EncodedString()
+        guard let bundle = app.appInfo.relativeBundlePath, !bundle.isEmpty else {
+            errorInfo = "lc.appList.appNotFoundError".loc
+            errorShow = true
+            return
+        }
+        if let folder = app.uiDefaultDataFolder,
+           let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: folder) {
             let hostScheme = (runningLC as NSString).deletingPathExtension
-            if let urlToOpen = URL(string: "\(runningLC)://livecontainer-launch?bundle-name=\(bundleId)&open-url=\(encodedUrl)"), LCSharedUtils.canOpenLCScheme(hostScheme) {
-                NSLog("[LC] urlToOpen = \(urlToOpen.absoluteString)")
-                await UIApplication.shared.open(urlToOpen)
+            if LCSharedUtils.canOpenLCScheme(hostScheme) {
+                var components = URLComponents()
+                components.scheme = hostScheme
+                components.host = "livecontainer-launch"
+                components.queryItems = [
+                    URLQueryItem(name: "bundle-name", value: bundle),
+                    URLQueryItem(name: "container-folder-name", value: folder),
+                    URLQueryItem(name: "open-url", value: Data(url.absoluteString.utf8).base64EncodedString())
+                ]
+                guard let link = components.url, await UIApplication.shared.open(link) else {
+                    errorInfo = "lc.appList.schemeCannotOpenError %@".localizeWithFormat(hostScheme)
+                    errorShow = true
+                    return
+                }
                 isPresent = false
                 return
             }
-
         }
         
         do {
@@ -256,15 +274,14 @@ struct LCWebView: View {
     }
     
     public func onURLSchemeDetected(url: URL) async {
+        guard let requestedScheme = url.scheme?.lowercased() else { return }
         var appToLaunch : LCAppModel? = nil
         var appListsToConsider = [sharedModel.apps]
         
-        if url.scheme == "itms-services", let handler = itmsServicesHandler {
+        if requestedScheme == "itms-services", let handler = itmsServicesHandler {
             installAppAlertMsg = "lc.webView.installAppDesc"
             
-            if let doInstall = await installAppAlert.open(), !doInstall {
-                return
-            }
+            guard await installAppAlert.open() == true, !Task.isCancelled else { return }
             isPresent = false
             Task { await handler(url.absoluteString) }
             return
@@ -278,7 +295,7 @@ struct LCWebView: View {
             for app in appList {
                 if let schemes = app.appInfo.urlSchemes() {
                     for scheme in schemes {
-                        if let scheme = scheme as? String, scheme == url.scheme {
+                        if let scheme = scheme as? String, scheme.lowercased() == requestedScheme {
                             appToLaunch = app
                             break appLoop
                         }
@@ -289,7 +306,7 @@ struct LCWebView: View {
     
         
         guard let appToLaunch = appToLaunch else {
-            errorInfo = "lc.appList.schemeCannotOpenError %@".localizeWithFormat(url.scheme!)
+            errorInfo = "lc.appList.schemeCannotOpenError %@".localizeWithFormat(requestedScheme)
             errorShow = true
             return
         }
@@ -309,22 +326,21 @@ struct LCWebView: View {
         
         runAppAlertMsg = "lc.webView.pageLaunch %@".localizeWithFormat(appToLaunch.appInfo.displayName()!)
         
-        if let doRunApp = await runAppAlert.open(), !doRunApp {
-            return
-        }
+        guard !Task.isCancelled, await runAppAlert.open() == true, !Task.isCancelled else { return }
         
         await launchToApp(app: appToLaunch, url: url)
         
     }
     
     public func onUniversalLinkDetected(url: URL, bundleIDs: [String]) async {
+        let candidates = Set(bundleIDs)
         var bundleIDToAppDict: [String: LCAppModel] = [:]
         for app in sharedModel.apps {
-            bundleIDToAppDict[app.appInfo.bundleIdentifier()!] = app
+            if let id = app.appInfo.bundleIdentifier(), candidates.contains(id) { bundleIDToAppDict[id] = app }
         }
         if !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") || sharedModel.isHiddenAppUnlocked {
             for app in sharedModel.hiddenApps {
-                bundleIDToAppDict[app.appInfo.bundleIdentifier()!] = app
+                if let id = app.appInfo.bundleIdentifier(), candidates.contains(id) { bundleIDToAppDict[id] = app }
             }
         }
         
@@ -352,9 +368,7 @@ struct LCWebView: View {
         }
         
         runAppAlertMsg = "lc.webView.pageCanBeOpenIn %@".localizeWithFormat(appToLaunch.appInfo.displayName()!)
-        if let doRunApp = await runAppAlert.open(), !doRunApp {
-            return
-        }
+        guard !Task.isCancelled, await runAppAlert.open() == true, !Task.isCancelled else { return }
         await launchToApp(app: appToLaunch, url: url)
     }
 }
@@ -398,11 +412,14 @@ class WebViewLoadObserver: NSObject {
     }
 }
 
-class WebViewDelegate : NSObject,WKNavigationDelegate {
+@MainActor
+final class WebViewDelegate: NSObject, WKNavigationDelegate {
     private var pageTitle: Binding<String>
     private var urlSchemeHandler: (URL) async -> Void
     private var universalLinkHandler: (URL , [String]) async -> Void // url, [String] of all apps that can open this web page
-    var domainBundleIdDict : [String:[String]] = [:]
+    private let associations = LCWebAssociations()
+    private var navigationTask: Task<Void, Never>?
+    private var presentingRequest = false
     
     init(pageTitle: Binding<String>, urlSchemeHandler: @escaping (URL) async -> Void, universalLinkHandler: @escaping (URL , [String]) async -> Void) {
         self.pageTitle = pageTitle
@@ -415,102 +432,123 @@ class WebViewDelegate : NSObject,WKNavigationDelegate {
                    decidePolicyFor navigationAction: WKNavigationAction,
                    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler((WKNavigationActionPolicy)(rawValue: WKNavigationActionPolicy.allow.rawValue + 2)!)
-        guard let url = navigationAction.request.url, let scheme = navigationAction.request.url?.scheme else {
-            return
-        }
-        if(scheme == "https") {
-            Task {
-                await self.loadDomainAssociations(url: url)
-                if let host = url.host, let appIDs = self.domainBundleIdDict[host] {
-                    Task{ await self.universalLinkHandler(url, appIDs) }
-                }
+        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(),
+              !presentingRequest else { return }
+        if scheme == "https" || scheme == "http" || scheme == "about" {
+            // Subframes must not cancel a lookup for the page displayed in the address bar.
+            guard navigationAction.targetFrame?.isMainFrame != false else { return }
+            navigationTask?.cancel()
+            guard scheme == "https", let host = url.host else { return }
+            navigationTask = Task { [weak self, associations] in
+                guard let ids = await associations.bundleIDs(for: host), !ids.isEmpty,
+                      !Task.isCancelled, let self else { return }
+                self.presentingRequest = true
+                defer { self.presentingRequest = false }
+                await self.universalLinkHandler(url, ids)
             }
-            return
+        } else if scheme != "itms-apps" {
+            navigationTask?.cancel()
+            presentingRequest = true
+            navigationTask = Task { [weak self] in
+                guard let self else { return }
+                defer { self.presentingRequest = false }
+                if !Task.isCancelled { await self.urlSchemeHandler(url) }
+            }
         }
-        if(scheme == "http" || scheme == "about" || scheme == "itms-apps") {
-            return;
-        }
-        Task{ await urlSchemeHandler(url) }
-
     }
-    
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        self.pageTitle.wrappedValue = webView.title ?? ""
+        pageTitle.wrappedValue = webView.title ?? ""
     }
-    
-    
-    func loadDomainAssociations(url: URL) async {
-        if url.scheme != "https" || url.host == nil {
-            return
-        }
-        if self.domainBundleIdDict[url.host!] != nil {
-            return
-        }
-        guard let host = url.host else {
-            return
-        }
-        
-        // download and read apple-app-site-association
-        let appleAppSiteAssociationURLs = [
-            URL(string: "https://\(host)/apple-app-site-association")!,
-            URL(string: "https://\(host)/.well-known/apple-app-site-association")!
-            ]
 
-        await withTaskGroup(of: Void.self) { group in
-            for siteAssociationURL in appleAppSiteAssociationURLs {
-                group.addTask {
-                    await withUnsafeContinuation { c in
-                        let task = URLSession.shared.dataTask(with: siteAssociationURL) { data, response, error in
-                            do {
-                                guard let data = data else {
-                                    c.resume()
-                                    return
-                                }
-                                let siteAssociationObj = try JSONDecoder().decode(SiteAssociation.self, from: data)
-                                guard let detailItems = siteAssociationObj.applinks?.details else {
-                                    c.resume()
-                                    return
-                                }
-                                self.domainBundleIdDict[host] = []
-                                for item in detailItems {
-                                    self.domainBundleIdDict[host]!.append(contentsOf: item.getBundleIds())
-                                }
-                            } catch {
-                                
-                            }
-                            c.resume()
-                        }
-                        
-                        task.resume()
-                    }
-                }
-            }
-        }
+    func cancel() {
+        navigationTask?.cancel()
+        navigationTask = nil
+        associations.cancel()
+    }
+}
 
+// Keep network responses independent of the main-actor cache. A redirect or
+// reload on the same host can share the two outstanding association requests.
+@MainActor
+final class LCWebAssociations {
+    private var cache: [String: [String]] = [:]
+    private var loading: [String: Task<[String]?, Never>] = [:]
+
+    func bundleIDs(for host: String) async -> [String]? {
+        if let ids = cache[host] { return ids }
+        if let request = loading[host] { return await request.value }
+        let request = Task { await Self.lookup(host: host) }
+        loading[host] = request
+        let ids = await request.value
+        guard !request.isCancelled else { return nil }
+        loading[host] = nil
+        cache[host] = ids
+        return ids
+    }
+
+    func cancel() {
+        for request in loading.values { request.cancel() }
+        loading.removeAll()
+    }
+
+    private nonisolated static func lookup(host: String) async -> [String]? {
+        async let root = fetch(host: host, path: "/apple-app-site-association")
+        async let wellKnown = fetch(host: host, path: "/.well-known/apple-app-site-association")
+        let responses = await [root, wellKnown].compactMap { $0 }
+        guard !responses.isEmpty, !Task.isCancelled else { return nil }
+        var seen = Set<String>()
+        return responses.flatMap { $0 }.filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static func fetch(host: String, path: String) async -> [String]? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = path
+        guard let url = components.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let details = try? JSONDecoder().decode(SiteAssociation.self, from: data).applinks?.details else { return nil }
+        return details.flatMap { $0.getBundleIds() }
+    }
+}
+
+@MainActor
+final class LCWebViewSession: ObservableObject {
+    let webView = WKWebView()
+    var observer: WebViewLoadObserver?
+    var delegate: WebViewDelegate?
+    var dismissAlerts: (() -> Void)?
+
+    func reload() { webView.reload() }
+    func goBack() { webView.goBack() }
+    func goForward() { webView.goForward() }
+    func loadURL(url: URL) { webView.load(URLRequest(url: url)) }
+
+    func close() {
+        webView.navigationDelegate = nil
+        delegate?.cancel()
+        delegate = nil
+        observer = nil
+        webView.stopLoading()
+        dismissAlerts?()
+        dismissAlerts = nil
     }
 }
 
 struct WebView: UIViewRepresentable {
-    
-    let webView: WKWebView
-    var observer: WebViewLoadObserver?
-    var delegate: WKNavigationDelegate?
-    private var contentInsets: UIEdgeInsets = .zero
-    
-    init() {
-        self.webView = WKWebView()
+    let session: LCWebViewSession
+    let contentInsets: UIEdgeInsets
+
+    func makeCoordinator() -> LCWebViewSession { session }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: LCWebViewSession) {
+        coordinator.close()
     }
-    
-    mutating func setDelegate(delegete: WKNavigationDelegate) {
-        self.delegate = delegete
-        self.webView.navigationDelegate = delegete
-    }
-    
-    mutating func setObserver(observer: WebViewLoadObserver) {
-        self.observer = observer
-    }
-    
+
     func makeUIView(context: Context) -> WKWebView {
+        let webView = session.webView
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
@@ -530,30 +568,4 @@ struct WebView: UIViewRepresentable {
             scrollView.contentOffset.y = -contentInsets.top
         }
     }
-
-    func withContentInsets(_ insets: UIEdgeInsets) -> WebView {
-        var view = self
-        view.contentInsets = insets
-        return view
-    }
-    
-    func reload() {
-        webView.reload()
-    }
-    
-    func goBack(){
-        webView.goBack()
-    }
-    
-    func goForward(){
-        webView.goForward()
-    }
-    
-    
-    func loadURL(url: URL) {
-        webView.load(URLRequest(url: url))
-    }
-    
-
 }
-

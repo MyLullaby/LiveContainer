@@ -73,38 +73,18 @@ struct LCSelectContainerView : View{
         do {
             let fm = FileManager.default
             try fm.createDirectory(at: LCPath.dataPath, withIntermediateDirectories: true)
-            let dataDirs = try fm.contentsOfDirectory(atPath: LCPath.dataPath.path)
-            for dataDir in dataDirs {
-                let dataDirUrl = LCPath.dataPath.appendingPathComponent(dataDir)
-                if !dataDirUrl.hasDirectoryPath {
-                    continue
-                }
-                appDataFolderNames.append(dataDir)
-            }
+            appDataFolderNames = try LCPath.directoryNames(in: LCPath.dataPath)
         } catch {
             
         }
 
         
-        var folderNameToAppDict : [String:LCAppModel] = [:]
-        for app in sharedModel.apps {
-            for container in app.appInfo.containers {
-                folderNameToAppDict[container.folderName] = app;
-            }
+        var used = Set<String>()
+        for app in sharedModel.apps + sharedModel.hiddenApps {
+            used.formUnion(app.uiContainers.map(\.folderName))
+            if let folder = app.appInfo.dataUUID { used.insert(folder) }
         }
-        for app in sharedModel.hiddenApps {
-            for container in app.appInfo.containers {
-                folderNameToAppDict[container.folderName] = app;
-            }
-        }
-        
-        var unusedFolders : [String]  = []
-        for appDataFolderName in appDataFolderNames {
-            if folderNameToAppDict[appDataFolderName] == nil {
-                unusedFolders.append(appDataFolderName)
-            }
-        }
-        
+        let unusedFolders = appDataFolderNames.filter { !used.contains($0) }
         unusedContainers = unusedFolders.map { folder in
             let ans = LCContainer(folderName: folder, name: folder, isShared: false, spoofIdentifierForVendor: false)
             ans.loadName(migrateIDFV: false)

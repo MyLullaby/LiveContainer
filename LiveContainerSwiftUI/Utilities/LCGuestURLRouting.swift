@@ -13,10 +13,10 @@ enum LCGuestURLRouting {
             LCDebugLog.record("host received scheme=\(scheme) bundle=\(bundle) container=\(container ?? "default")", category: "GuestURL")
         }
         let model = DataManager.shared.model
-        try model.reloadApps()
+        try model.reloadApps(delegate: delegate)
         let apps = model.apps + model.hiddenApps
         guard let app = apps.first(where: { $0.appInfo.isShared && $0.appInfo.relativeBundlePath == bundle }),
-              container == nil || app.appInfo.containers.contains(where: { $0.folderName == container }),
+              container == nil || app.uiContainers.contains(where: { $0.folderName == container }),
               (app.appInfo.urlSchemes() as? [String] ?? []).contains(where: { $0.lowercased() == scheme }) else {
             LCDebugLog.record("host rejected target metadata mismatch", category: "GuestURL")
             throw LCPluginError("未找到目标应用或数据容器。")

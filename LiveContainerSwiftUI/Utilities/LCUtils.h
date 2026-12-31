@@ -32,7 +32,10 @@ uint32_t dyld_get_sdk_version(const struct mach_header* mh);
 + (NSURL *)archiveIPAWithBundleName:(NSString*)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error;
 + (NSData *)certificateData;
 + (void)launchMultitaskGuestApp:(NSString *)displayName
-   preferMinimalWindowControls:(BOOL)preferMinimalWindowControls
+                       bundleId:(NSString *)bundleId
+                       dataUUID:(NSString *)dataUUID
+                      launchURL:(NSString *)launchURL
+    preferMinimalWindowControls:(BOOL)preferMinimalWindowControls
              completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler API_AVAILABLE(ios(16.0));
 
 

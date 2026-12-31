@@ -36,7 +36,7 @@
 
 static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
 
-- (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
+- (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID launchURL:(NSString*)launchURL delegate:(id<AppSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
     self.delegate = delegate;
     self.dataUUID = dataUUID;
@@ -54,8 +54,9 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     NSError* error = nil;
     _extension = [NSExtension extensionWithIdentifier:LCUtils.liveProcessBundleIdentifier error:&error];
     if(error) {
+        // Both window hosts need a controller to display the initialization error.
         [delegate appSceneVC:self didInitializeWithError:error];
-        return nil;
+        return self;
     }
     _extension.preferredLanguages = @[];
     if (!LCAppSceneControllers) LCAppSceneControllers = [NSMapTable strongToWeakObjectsMapTable];
@@ -71,12 +72,8 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
         @"lcHomePath": NSHomeDirectory(),
     }.mutableCopy;
     
-    NSString* launchAppUrlScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
-    [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
-    if(launchAppUrlScheme) {
-        [userInfo setValue:launchAppUrlScheme forKey:@"launchAppUrlScheme"];
-    }
-    
+    if (launchURL) userInfo[@"launchAppUrlScheme"] = launchURL;
+
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     bool isSharedApp = false;
     NSBundle *bundle = [LCSharedUtils findBundleWithBundleId:bundleId isSharedAppOut:&isSharedApp];
@@ -88,7 +85,7 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
         if (!bookmark) {
             [delegate appSceneVC:self didInitializeWithError:error ?: [NSError errorWithDomain:@"LiveProcess" code:3
                 userInfo:@{NSLocalizedDescriptionKey: @"Unable to share the managed keychain directory"}]];
-            return nil;
+            return self;
         }
         [bookmarks addObject:bookmark];
     }
@@ -189,28 +186,47 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     
     __weak typeof(self) weakSelf = self;
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
-        [weakSelf appTerminationCleanUp];
-        [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf requestWasCancelledWithError:error];
+        });
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
         [weakSelf appTerminationCleanUp];
     }];
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
-        if(identifier) {
-            [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
-            self.identifier = identifier;
-            self.pid = [self.extension pidForRequestIdentifier:self.identifier];
-            [delegate appSceneVC:self didInitializeWithError:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self setUpAppPresenter];
-            });
-        } else {
-            NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
-            [delegate appSceneVC:self didInitializeWithError:error];
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self requestDidStartWithIdentifier:identifier];
+        });
     }];
     
     return self;
+}
+
+// Completion, cancellation, and window teardown must agree on which request
+// owns the container, even when the extension replies after the window closed.
+- (void)requestWasCancelledWithError:(NSError *)error {
+    if (self.isAppTerminationCleanUpCalled) return;
+    if (error && !self.identifier) [self.delegate appSceneVC:self didInitializeWithError:error];
+    [self appTerminationCleanUp];
+}
+
+- (void)requestDidStartWithIdentifier:(NSUUID *)identifier {
+    if (self.isAppTerminationCleanUpCalled) {
+        if (identifier) [self.extension cancelExtensionRequestWithIdentifier:identifier];
+        return;
+    }
+    if (!identifier) {
+        NSError *error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
+        [self requestWasCancelledWithError:error];
+        return;
+    }
+    self.identifier = identifier;
+    self.pid = [self.extension pidForRequestIdentifier:identifier];
+    [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
+    [self.delegate appSceneVC:self didInitializeWithError:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.isAppTerminationCleanUpCalled) [self setUpAppPresenter];
+    });
 }
 
 - (void)setUpAppPresenter {
@@ -317,17 +333,6 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
     }
     [self.view addSubview:_contentView];
     
-    // If we have a staging URL scheme, pass it now
-    NSString *launchUrl = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
-    if(launchUrl) {
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
-        [self openURLScheme:launchUrl];
-    }
-    
-    __weak typeof(self) weakSelf = self;
-    [self.extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
-    }];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     
@@ -443,9 +448,11 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
 }
 
 - (void)appTerminationCleanUp {
-    if(_isAppTerminationCleanUpCalled) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self appTerminationCleanUp]; });
         return;
     }
+    if (_isAppTerminationCleanUpCalled) return;
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.accessedICloudURL) {
@@ -474,8 +481,10 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
         }
         self.presenter = nil;
         
+        if (self.identifier) {
+            [MultitaskManager unregisterMultitaskContainerWithContainer:self.dataUUID];
+        }
         [self.delegate appSceneVCAppDidExit:self];
-        [MultitaskManager unregisterMultitaskContainerWithContainer:self.dataUUID];
     });
 }
 
@@ -513,7 +522,6 @@ static NSMapTable<NSString *, AppSceneViewController *> *LCAppSceneControllers;
 
 - (void)openURLScheme:(NSString *)urlString {
     [self.presenter.scene updateSettingsWithTransitionBlock:^(id settings) {
-        // pull from UserDefaults.standard.setValue(launchURLStr, forKey: "launchAppUrlScheme")
         UIApplicationSceneTransitionContext *context = [UIApplicationSceneTransitionContext new];
         NSURL *url = [NSURL URLWithString:urlString];
         context.payload = @{UIApplicationLaunchOptionsURLKey: urlString};

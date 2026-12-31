@@ -72,7 +72,7 @@ void LCReturnToLibraryHooksInit(void) {
         }];
         BOOL managerTapAvailable = [UIStatusBarManager instancesRespondToSelector:@selector(handleTapAction:)];
         BOOL localTapAvailable = [UIApplication instancesRespondToSelector:@selector(_scrollsToTopInitiatorView:touchesEnded:withEvent:)];
-        LCDebugLog(@"ReturnToLibrary", @"hooks manager=%d localTouches=%d", managerTapAvailable, localTapAvailable);
+        LCLaunchLog(@"ReturnToLibrary", @"hooks manager=%d localTouches=%d", managerTapAvailable, localTapAvailable);
         if (localTapAvailable) {
             swizzle(UIApplication.class, @selector(_scrollsToTopInitiatorView:touchesEnded:withEvent:), @selector(lc_scrollsToTopInitiatorView:touchesEnded:withEvent:));
         }

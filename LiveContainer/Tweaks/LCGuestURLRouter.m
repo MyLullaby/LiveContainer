@@ -567,9 +567,9 @@ void LCGuestURLRouterInit(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if ([LCDebugLog isEnabled]) {
-            LCDebugLog(@"GuestURL", @"startup guest-url-r5 build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
+            LCLaunchLog(@"GuestURL", @"startup guest-url-r5 build=%@ host=%@ guest=%@ iOS=%@ liveProcess=%d shared=%d tweakLoaderDisabled=%d", NSUserDefaults.lcMainBundle.infoDictionary[@"LCVersionInfo"], NSUserDefaults.lcAppUrlScheme, NSUserDefaults.lcGuestAppId, UIDevice.currentDevice.systemVersion, NSUserDefaults.isLiveProcess, NSUserDefaults.isSharedApp, [NSUserDefaults.guestAppInfo[@"dontLoadTweakLoader"] boolValue]);
             NSArray *schemes = LCSchemes(NSBundle.mainBundle.infoDictionary);
-            LCDebugLog(@"GuestURL", @"own schemes=[%@]", [schemes componentsJoinedByString:@","]);
+            LCLaunchLog(@"GuestURL", @"own schemes=[%@]", [schemes componentsJoinedByString:@","]);
         }
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             if (initialURLDelivered) return;
@@ -601,7 +601,7 @@ void LCGuestURLRouterInit(void) {
             Class cls = entry[0]; SEL original = NSSelectorFromString(entry[1]);
             BOOL available = [cls instancesRespondToSelector:original];
             if (available) swizzle(cls, original, NSSelectorFromString(entry[2]));
-            LCDebugLog(@"GuestURL", @"hook %@ %@ installed=%d", NSStringFromClass(cls), entry[1], available);
+            LCLaunchLog(@"GuestURL", @"hook %@ %@ installed=%d", NSStringFromClass(cls), entry[1], available);
         }
     });
 }

@@ -19,11 +19,10 @@
     if(!self.shouldForwardTapAction) return NO;
     // grab the frontmost app window, if it's visible pass this event to it
     UIView *frontmostView = self.subviews.lastObject;
-    if(!frontmostView.hidden) {
-        DecoratedAppSceneViewController *decoratedVC = (id)frontmostView._viewDelegate;
-        [decoratedVC.appSceneVC handleStatusBarTapAction:action];
-    }
-    return !frontmostView.hidden;
+    if (!frontmostView || frontmostView.hidden) return NO;
+    DecoratedAppSceneViewController *decoratedVC = (id)frontmostView._viewDelegate;
+    [decoratedVC.appSceneVC handleStatusBarTapAction:action];
+    return YES;
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView* hitView = [super hitTest:point withEvent:event];

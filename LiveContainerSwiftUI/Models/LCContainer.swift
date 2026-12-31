@@ -19,7 +19,12 @@ public class LCContainer : NSObject, ObservableObject {
     @Published dynamic var storageBookMark: Data?
     @Published dynamic var resolvedContainerURL: URL?
     @Published dynamic var bookmarkResolved = false
-    @nonobjc var bookmarkResolveContinuation: UnsafeContinuation<(), Never>? = nil
+    // Picker access belongs to the imported container until it leaves the model.
+    @nonobjc var importedStorageURL: URL?
+
+    deinit {
+        importedStorageURL?.stopAccessingSecurityScopedResource()
+    }
     
     @Published dynamic var isolateAppGroup : Bool
 
@@ -69,14 +74,14 @@ public class LCContainer : NSObject, ObservableObject {
         }
         
         if isShared {
-            return LCPath.lcGroupDataPath.appendingPathComponent("\(folderName)")
+            return LCPath.lcGroupDataPath.appendingPathComponent(folderName, isDirectory: true)
         } else {
-            return LCPath.dataPath.appendingPathComponent("\(folderName)")
+            return LCPath.dataPath.appendingPathComponent(folderName, isDirectory: true)
         }
     }
     private var infoDictUrl : URL? {
         guard storageBookMark == nil || resolvedContainerURL != nil else { return nil }
-        return containerURL.appendingPathComponent("LCContainerInfo.plist")
+        return containerURL.appendingPathComponent("LCContainerInfo.plist", isDirectory: false)
     }
     public var keychainGroupId : Int {
         get {

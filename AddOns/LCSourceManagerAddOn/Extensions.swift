@@ -32,24 +32,40 @@ extension Color {
     }
 }
 
-class SearchContext: ObservableObject {
-    @Published var query: String = ""
-    @Published var debouncedQuery: String = ""
-    @Published var isTyping: Bool = false
+final class SearchContext: ObservableObject {
+    // The search field observes keystrokes. Only a settled query should
+    // invalidate the application list or the contents of every source.
+    final class Input: ObservableObject {
+        @Published var query = ""
+    }
 
-    private var cancellables = Set<AnyCancellable>()
+    let input = Input()
+    @Published private(set) var debouncedQuery = ""
+    private(set) var isTyping = false
+    private var subscription: AnyCancellable?
 
     init() {
-        $query
+        subscription = input.$query
+            .removeDuplicates()
+            .dropFirst()
             .debounce(for: .seconds(0.2), scheduler: DispatchQueue.main)
             .sink { [weak self] value in
-                self?.isTyping = true
-                self?.debouncedQuery = value
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard let self, self.debouncedQuery != value else { return }
+                self.isTyping = true
+                self.debouncedQuery = value
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     self?.isTyping = false
                 }
             }
-            .store(in: &cancellables)
+    }
+}
+
+struct LCSearchField: ViewModifier {
+    @ObservedObject var input: SearchContext.Input
+    var placement: SearchFieldPlacement = .automatic
+
+    func body(content: Content) -> some View {
+        content.searchable(text: $input.query, placement: placement)
     }
 }
 

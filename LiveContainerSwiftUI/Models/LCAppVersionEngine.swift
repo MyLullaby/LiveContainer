@@ -421,10 +421,7 @@ struct AltStoreCatalogIndex: Sendable {
 
                 for versionItem in versionsToIndex {
                     let offerID = "\(snapshot.url.absoluteString)#\(versionItem.downloadURL.absoluteString)#\(versionItem.version)#\(versionItem.buildVersion ?? "")"
-                    if seenOfferIDsByBundle[bundleKey, default: []].contains(offerID) {
-                        continue
-                    }
-                    seenOfferIDsByBundle[bundleKey, default: []].insert(offerID)
+                    guard seenOfferIDsByBundle[bundleKey, default: []].insert(offerID).inserted else { continue }
 
                     let offer = LCSourceVersionOffer(
                         id: offerID,
@@ -468,6 +465,17 @@ struct AltStoreCatalogIndex: Sendable {
     func sourceApps(forBundleId bundleId: String) -> [AltStoreCatalogSourceAppEntry] {
         let key = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return sourceAppsByBundleId[key] ?? []
+    }
+
+    // The badge only needs to know whether an update exists. Sorting every
+    // historical version and choosing display metadata is left to the sheet.
+    func hasUpdate(forBundleId bundleId: String, installedVersion: String?, installedBuild: String?) -> Bool {
+        guard let installedVersion, !installedVersion.isEmpty else { return false }
+        let key = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return offersByBundleId[key]?.contains { offer in
+            LCVersionComparator.isNewer(offer.version, build: offer.buildVersion,
+                                        than: installedVersion, build: installedBuild)
+        } == true
     }
 
     func versionGroups(
@@ -594,7 +602,7 @@ extension LCAppInfo {
     }
 
     var lcInstalledBuildVersion: String? {
-        LCVersionComparator.normalizeBuild(info()?["CFBundleVersion"] as? String)
+        LCVersionComparator.normalizeBuild(bundleVersion)
     }
 
     var lcInstalledDisplayVersion: String {

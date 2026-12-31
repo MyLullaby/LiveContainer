@@ -251,5 +251,5 @@ void LCLocationGateHooksInit(void) {
         orig_CNCopyCurrentNetworkInfo = networkInfo;
         litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, networkInfo, hook_CNCopyCurrentNetworkInfo, nil);
     }
-    LCDebugLog(@"LocationGate", @"installed asked=%d denied=%d hotspot=%d captive=%d", gAsked, gDenied, fetchCurrent != NULL, networkInfo != NULL);
+    LCLaunchLog(@"LocationGate", @"installed asked=%d denied=%d hotspot=%d captive=%d", gAsked, gDenied, fetchCurrent != NULL, networkInfo != NULL);
 }

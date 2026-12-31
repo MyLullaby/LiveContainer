@@ -23,7 +23,9 @@ public class LCAppModel: NSObject, ObservableObject {
     @Published dynamic var isSigningInProgress = false
     @Published dynamic var signProgress = 0.0
     @Published private(set) var pluginUpdatePhase: PluginUpdatePhase?
-    private var observer : NSKeyValueObservation?
+    private var observer: NSKeyValueObservation?
+    private var observedProgress: Progress?
+    private var signingID: UUID?
     
     @Published dynamic var uiIsJITNeeded : Bool {
         didSet {
@@ -252,32 +254,42 @@ public class LCAppModel: NSObject, ObservableObject {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    @nonobjc
+    @MainActor @nonobjc
     func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil,
                 stopMultitaskGuests: Bool = false) async throws{
-        if isAppRunning {
-            return
-        }
-        
+        guard !isAppRunning && !isSigningInProgress else { return }
+        // Reserve the launch before the first suspension (including window lookup).
+        isAppRunning = true
+        defer { isAppRunning = false }
+
         let timingEnabled = LCDebugLog.isEnabled()
         let launchStart = timingEnabled ? ProcessInfo.processInfo.systemUptime : 0
-        if uiContainers.isEmpty {
+        if let containerFolderName {
+            guard let requested = uiContainers.first(where: { $0.folderName == containerFolderName }) else {
+                throw LCPluginError("未找到指定的数据容器，请重新选择。")
+            }
+            uiSelectedContainer = requested
+        } else if uiContainers.isEmpty {
             let newName = NSUUID().uuidString
             let newContainer = LCContainer(folderName: newName, name: newName, isShared: uiIsShared)
             uiContainers.append(newContainer)
             if uiSelectedContainer == nil {
                 uiSelectedContainer = newContainer;
             }
-            appInfo.containers = uiContainers;
             newContainer.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: Int.random(in: 0..<SharedModel.keychainAccessGroupCount))
+            // Publish the first container and its default selection in one atomic app-info write.
+            let wasDisabled = appInfo.autoSaveDisabled
+            appInfo.autoSaveDisabled = true
+            appInfo.containers = uiContainers
+            appInfo.autoSaveDisabled = wasDisabled
             appInfo.dataUUID = newName
             uiDefaultDataFolder = newName
+            if !uiIsShared {
+                DataManager.shared.model.appDataFolderNames.append(newName)
+            }
         }
-        if let containerFolderName {
-            uiSelectedContainer = uiContainers.first { $0.folderName == containerFolderName } ?? uiSelectedContainer
-        }
-        let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
-        
+        let currentDataFolder = uiSelectedContainer?.folderName
+
         let classicMode = appInfo.defaultClassicMode
         let multitask = classicMode == 0 ? (multitask ?? shouldLaunchInMultitaskMode) : false
         
@@ -289,14 +301,9 @@ public class LCAppModel: NSObject, ObservableObject {
             
         }
         
-        // this is rerouted to bringing app to front, so not needed here?
-//        if(MultitaskManager.isUsing(container: uiSelectedContainer!.folderName)) {
-//            throw "lc.container.inUse".loc + "\n MultiTask"
-//        }
-        
         // if the selected container is in use (either other lc or multitask), open the host lc associated with it
         if
-            let fn = uiSelectedContainer?.folderName,
+            let fn = currentDataFolder,
             var runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: fn)
         {
             runningLC = (runningLC as NSString).deletingPathExtension
@@ -329,10 +336,8 @@ public class LCAppModel: NSObject, ObservableObject {
                 if let freeScheme {
                     LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                     LCUtils.appGroupUserDefault.set(self.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
-                    LCUtils.appGroupUserDefault.set(uiSelectedContainer?.folderName, forKey: "LCLaunchExtensionContainerName")
-                    if let urlStr {
-                        LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
-                    }
+                    LCUtils.appGroupUserDefault.set(currentDataFolder, forKey: "LCLaunchExtensionContainerName")
+                    LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
                     LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
                     var launchURLComp = URLComponents()
                     launchURLComp.scheme = freeScheme
@@ -341,7 +346,7 @@ public class LCAppModel: NSObject, ObservableObject {
                     if let bundlePath = self.appInfo.relativeBundlePath {
                         queryItems.append(URLQueryItem(name: "bundle-name", value: bundlePath))
                     }
-                    if let folderName = uiSelectedContainer?.folderName {
+                    if let folderName = currentDataFolder {
                         queryItems.append(URLQueryItem(name: "container-folder-name", value: folderName))
                     }
                     
@@ -361,14 +366,6 @@ public class LCAppModel: NSObject, ObservableObject {
             }
         }
         
-        await MainActor.run {
-            isAppRunning = true
-        }
-        defer {
-            Task { await MainActor.run {
-                isAppRunning = false
-            }}
-        }
         let signStart = timingEnabled ? ProcessInfo.processInfo.systemUptime : 0
         try await signApp(force: false)
         if timingEnabled {
@@ -379,16 +376,7 @@ public class LCAppModel: NSObject, ObservableObject {
                               category: "LaunchTiming")
         }
         
-        if let bundleIdOverride {
-            UserDefaults.standard.set(bundleIdOverride, forKey: "selected")
-        } else {
-            UserDefaults.standard.set(self.appInfo.relativeBundlePath, forKey: "selected")
-        }
-        if let urlStr {
-            UserDefaults.standard.setValue(urlStr, forKey: "launchAppUrlScheme")
-        }
-        UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
-        
+        let selected = bundleIdOverride ?? appInfo.relativeBundlePath
         var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
         if let forceJIT {
             jitNeeded = forceJIT
@@ -396,81 +384,53 @@ public class LCAppModel: NSObject, ObservableObject {
 #if targetEnvironment(simulator)
         jitNeeded = false
 #endif
-        if jitNeeded {
-            if multitask, #available(iOS 17.4, *) {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    LCUtils.launchMultitaskGuestApp(appInfo.displayName(), preferMinimalWindowControls: appInfo.preferMinimalWindowControls) { pidNumber, error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                            return
-                        }
-                        guard let pidNumber = pidNumber else {
-                            continuation.resume(throwing: "Failed to obtain PID from LiveProcess")
-                            return
-                        }
-                        Task {
-                            if let scriptData = self.jitLaunchScriptJs, !scriptData.isEmpty {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: scriptData, appName: self.appInfo.displayName())
-                            } else {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: nil, appName: self.appInfo.displayName())
-                            }
-                            continuation.resume()
-                        }
-                    }
-                }
-            } else {
-                // Non-multitask JIT flow remains unchanged
+        var useWindow = multitask
+        if #unavailable(iOS 17.4), jitNeeded { useWindow = false }
+        if useWindow, #available(iOS 16.0, *) {
+            guard let selected, let currentDataFolder else { throw LCPluginError("未找到目标应用或数据容器。") }
+            let pid: NSNumber? = try await LCUtils.launchMultitaskGuestApp(
+                appInfo.displayName(), bundleId: selected, dataUUID: currentDataFolder, launchURL: urlStr,
+                preferMinimalWindowControls: appInfo.preferMinimalWindowControls)
+            if jitNeeded {
+                guard let pid else { throw "Failed to obtain PID from LiveProcess" }
+                let script = jitLaunchScriptJs.flatMap { $0.isEmpty ? nil : $0 }
+                await delegate?.jitLaunch(withPID: pid.intValue, withScript: script, appName: appInfo.displayName())
+            }
+        } else {
+            UserDefaults.standard.set(selected, forKey: "selected")
+            UserDefaults.standard.set(urlStr, forKey: "launchAppUrlScheme")
+            UserDefaults.standard.set(currentDataFolder, forKey: "selectedContainer")
+            if jitNeeded {
                 if let scriptData = jitLaunchScriptJs, !scriptData.isEmpty {
                     await delegate?.jitLaunch(withScript: scriptData, appName: self.appInfo.displayName(), classicMode: classicMode)
                 } else {
                     await delegate?.jitLaunch(appName: self.appInfo.displayName(), classicMode: classicMode)
                 }
+            } else {
+                if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
+                    let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
+                    let fileURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("preloadLibraries.txt")
+                    try fileContents?.write(to: fileURL)
+                }
+                LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
             }
-        } else if multitask, #available(iOS 16.0, *) {
-            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName(), preferMinimalWindowControls: appInfo.preferMinimalWindowControls)
-        } else {
-            if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
-                let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
-                let fileURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("preloadLibraries.txt")
-                try fileContents?.write(to: fileURL)
-            }
-            LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
         }
-        
+
         // Record the launch time
         appInfo.lastLaunched = Date()
-
-        await MainActor.run {
-            isAppRunning = false
-        }
     }
-    
-    func forceResign() async throws {
-        if isAppRunning {
-            return
-        }
-        isAppRunning = true
-        defer {
-            Task{ await MainActor.run {
-                self.isAppRunning = false
-            }}
 
-        }
+    @MainActor
+    func forceResign() async throws {
+        guard !isAppRunning && !isSigningInProgress else { return }
+        isAppRunning = true
+        defer { isAppRunning = false }
         try await signApp(force: true)
     }
-    
-    func signApp(force: Bool = false) async throws {
-        try await signApp(appInfo, force: force)
 
-        guard !appInfo.dontInjectTweakLoader || !appInfo.dontLoadTweakLoader else { return }
-        guard let tweakFolder = appInfo.tweakFolder else { return }
-        let root = appInfo.isShared ? LCPath.lcGroupTweakPath : LCPath.tweakPath
-        try await LCUtils.signTweaks(tweakFolderUrl: root.appendingPathComponent(tweakFolder), force: force) { _ in
-            Task { await MainActor.run { self.isSigningInProgress = true } }
-        }
-        try await LCUtils.signTweaks(tweakFolderUrl: LCPath.tweakPath, force: force) { _ in
-            Task { await MainActor.run { self.isSigningInProgress = true } }
-        }
+    @MainActor
+    func signApp(force: Bool = false) async throws {
+        try await signApp(appInfo, force: force, includeTweaks: true)
     }
 
     @MainActor @nonobjc func updatePlugins(importing urls: [URL] = [], removing paths: [String] = [], options: LCPluginPreparation.Options? = nil,
@@ -478,7 +438,7 @@ public class LCAppModel: NSObject, ObservableObject {
         guard !(appInfo is BuiltInSideStoreAppInfo), !isAppRunning, !isSigningInProgress else {
             throw LCPluginError("应用正在处理中或不支持修改插件。")
         }
-        for container in appInfo.containers where urls.isEmpty {
+        for container in uiContainers where urls.isEmpty {
             if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
                 throw LCPluginError("请先退出正在运行的应用，再修改插件。")
             }
@@ -527,7 +487,7 @@ public class LCAppModel: NSObject, ObservableObject {
     }
 
     @MainActor @nonobjc func stopGuestsForInstallation() async throws {
-        var folders = Set(appInfo.containers.map(\.folderName))
+        var folders = Set(uiContainers.map(\.folderName))
         if let defaultFolder = appInfo.dataUUID { folders.insert(defaultFolder) }
         for folder in folders.sorted() {
             let runningHost = LCSharedUtils.getContainerUsingLCScheme(withFolderName: folder)
@@ -561,41 +521,59 @@ public class LCAppModel: NSObject, ObservableObject {
         }
     }
 
-    private func signApp(_ info: LCAppInfo, force: Bool) async throws {
-        var signError : String? = nil
-        var signSuccess = false
-        LCDebugLog.record("sign start bundle=\(info.bundleIdentifier() ?? "unknown") path=\(info.bundlePath()) force=\(force) patch=\(info.info()["LCPatchRevision"] ?? "none")", category: "Signing")
+    @MainActor
+    private func signApp(_ info: LCAppInfo, force: Bool, includeTweaks: Bool = false) async throws {
+        let id = UUID()
+        signingID = id
         defer {
-            Task{ await MainActor.run {
-                self.isSigningInProgress = false
-                self.observer?.invalidate()
-                self.observer = nil
-            }}
+            signingID = nil
+            observer?.invalidate()
+            observer = nil
+            observedProgress = nil
+            if isSigningInProgress { isSigningInProgress = false }
         }
-        
-        await withUnsafeContinuation({ c in
-            info.patchExecAndSignIfNeed(completionHandler: { success, error in
-                signError = error;
-                signSuccess = success;
-                LCDebugLog.record("sign callback bundle=\(info.bundleIdentifier() ?? "unknown") success=\(success) error=\(error ?? "none")", category: "Signing")
-                c.resume()
-            }, progressHandler: { signProgress in
-                guard let signProgress else {
-                    return
-                }
-                DispatchQueue.main.async {
-                    self.isSigningInProgress = true
-                }
-                self.observer = signProgress.observe(\.fractionCompleted) { p, v in
+
+        let trackProgress: (Progress) -> Void = { [weak self] progress in
+            DispatchQueue.main.async {
+                guard let self, self.signingID == id else { return }
+                self.observer?.invalidate()
+                self.observedProgress = progress
+                self.isSigningInProgress = true
+                self.observer = progress.observe(\.fractionCompleted, options: [.initial, .new]) { [weak self] progress, _ in
                     DispatchQueue.main.async {
-                        self.signProgress = signProgress.fractionCompleted
+                        guard let self, self.observedProgress === progress else { return }
+                        let value = progress.fractionCompleted
+                        if self.signProgress != value { self.signProgress = value }
                     }
                 }
+            }
+        }
+        try await Self.prepareApp(info, force: force, trackProgress: trackProgress)
+        guard includeTweaks, !info.dontInjectTweakLoader || !info.dontLoadTweakLoader,
+              let tweakFolder = info.tweakFolder else { return }
+        let root = info.isShared ? LCPath.lcGroupTweakPath : LCPath.tweakPath
+        try await LCUtils.signTweaks(tweakFolderUrl: root.appendingPathComponent(tweakFolder), force: force,
+                                     progressHandler: trackProgress)
+        try await LCUtils.signTweaks(tweakFolderUrl: LCPath.tweakPath, force: force, progressHandler: trackProgress)
+    }
+
+    private static func prepareApp(_ info: LCAppInfo, force: Bool, trackProgress: @escaping (Progress) -> Void) async throws {
+        let logging = LCDebugLog.isEnabled()
+        if logging {
+            LCDebugLog.record("sign start bundle=\(info.bundleIdentifier() ?? "unknown") path=\(info.bundlePath() ?? "") force=\(force) patch=\(info.info()["LCPatchRevision"] ?? "none")", category: "Signing")
+        }
+        let (success, error): (Bool, String?) = await withCheckedContinuation { continuation in
+            info.patchExecAndSignIfNeed(completionHandler: { success, error in
+                continuation.resume(returning: (success, error))
+            }, progressHandler: { progress in
+                if let progress { trackProgress(progress) }
             }, forceSign: force)
-        })
-        LCDebugLog.record("sign finished bundle=\(info.bundleIdentifier() ?? "unknown") success=\(signSuccess) error=\(signError ?? "none")", category: "Signing")
-        if !signSuccess {
-            throw signError?.loc ?? "应用签名失败，未返回错误详情。"
+        }
+        if logging {
+            LCDebugLog.record("sign finished bundle=\(info.bundleIdentifier() ?? "unknown") success=\(success) error=\(error ?? "none")", category: "Signing")
+        }
+        if !success {
+            throw error?.loc ?? "应用签名失败，未返回错误详情。"
         }
     }
 
@@ -680,44 +658,28 @@ public class LCAppModel: NSObject, ObservableObject {
         if supportedLanguages != nil {
             return
         }
-        supportedLanguages = []
-        guard let bundlePath = appInfo.bundlePath() else {
-            return
+        guard let bundlePath = appInfo.bundlePath() else { return }
+        let bundle = URL(fileURLWithPath: bundlePath, isDirectory: true)
+        let files = try fm.contentsOfDirectory(at: bundle, includingPropertiesForKeys: [])
+        var languages: [String] = []
+        for file in files where file.hasDirectoryPath && file.lastPathComponent.hasSuffix(".lproj") {
+            languages.append(file.deletingPathExtension().lastPathComponent)
         }
-        let fileURLs = try fm.contentsOfDirectory(at: URL(fileURLWithPath: bundlePath), includingPropertiesForKeys: nil)
-        for fileURL in fileURLs {
-            let attributes = try fm.attributesOfItem(atPath: fileURL.path)
-            let fileType = attributes[.type] as? FileAttributeType
-            if(fileType == .typeDirectory && fileURL.lastPathComponent.hasSuffix(".lproj")) {
-                supportedLanguages?.append(fileURL.deletingPathExtension().lastPathComponent)
-            }
-        }
-        
+        supportedLanguages = languages
     }
-    
+
+    @MainActor
     func bringExistingMultitaskWindowIfNeeded(dataUUID: String, urlScheme: String?) async -> Bool {
         guard #available(iOS 16.0, *) else { return false }
-        return await MainActor.run {
-            if let urlScheme {
-                UserDefaults.standard.setValue(urlScheme, forKey: "launchAppUrlScheme")
-            }
-            var found = false
-            if #available(iOS 16.1, *) {
-                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: dataUUID)
-            }
-            if !found {
-                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: dataUUID)
-            }
-            if let urlScheme, !found  {
-                UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
-            }
-            return found
+        if #available(iOS 16.1, *), MultitaskWindowManager.openExistingAppWindow(dataUUID: dataUUID, urlScheme: urlScheme) {
+            return true
         }
+        return MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: dataUUID, urlScheme: urlScheme)
     }
-    
+
     @objc
     static func copy(fromApp: LCAppModel, toAppInfo: LCAppInfo) {
-        // copy previous configration to new app
+        let wasDisabled = toAppInfo.autoSaveDisabled
         toAppInfo.autoSaveDisabled = true
         toAppInfo.isLocked = fromApp.appInfo.isLocked
         toAppInfo.isHidden = fromApp.appInfo.isHidden
@@ -739,7 +701,9 @@ public class LCAppModel: NSObject, ObservableObject {
         toAppInfo.dontInjectTweakLoader = fromApp.appInfo.dontInjectTweakLoader
         toAppInfo.hideLiveContainer = fromApp.appInfo.hideLiveContainer
         toAppInfo.dontLoadTweakLoader = fromApp.appInfo.dontLoadTweakLoader
-        toAppInfo.doUseLCBundleId = fromApp.appInfo.doUseLCBundleId
+        if toAppInfo.doUseLCBundleId != fromApp.appInfo.doUseLCBundleId {
+            toAppInfo.doUseLCBundleId = fromApp.appInfo.doUseLCBundleId
+        }
         toAppInfo.fixFilePickerNew = fromApp.appInfo.fixFilePickerNew
         toAppInfo.fixLocalNotification = fromApp.appInfo.fixLocalNotification
         toAppInfo.fixCommonSectionAlignment = fromApp.appInfo.fixCommonSectionAlignment
@@ -754,9 +718,11 @@ public class LCAppModel: NSObject, ObservableObject {
         toAppInfo.multitaskSpecified = fromApp.appInfo.multitaskSpecified
         toAppInfo.classicMode = fromApp.appInfo.classicMode
 
+        toAppInfo.remark = fromApp.appInfo.remark
+        toAppInfo.selected32BitEmulator = fromApp.appInfo.selected32BitEmulator
         toAppInfo.lastLaunched = fromApp.appInfo.lastLaunched
 
-        toAppInfo.autoSaveDisabled = false
-        toAppInfo.save()
+        toAppInfo.autoSaveDisabled = wasDisabled
+        if !wasDisabled { toAppInfo.save() }
     }
 }

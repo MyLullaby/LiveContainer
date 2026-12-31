@@ -20,23 +20,6 @@ static void UIKitGuestHooksInit() {
     swizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
 }
 
-NSString* findDefaultContainerWithBundleId(NSString* bundleId) {
-    // find app's default container
-    NSString *appGroupPath = [NSUserDefaults lcAppGroupPath];
-    NSString* appGroupFolder = [appGroupPath stringByAppendingPathComponent:@"LiveContainer"];
-    
-    NSString* bundleInfoPath = [NSString stringWithFormat:@"%@/Applications/%@/LCAppInfo.plist", appGroupFolder, bundleId];
-    NSDictionary* infoDict = [NSDictionary dictionaryWithContentsOfFile:bundleInfoPath];
-    if(!infoDict) {
-        NSString* lcDocFolder = [[NSString stringWithUTF8String:getenv("LC_HOME_PATH")] stringByAppendingPathComponent:@"Documents"];
-        
-        bundleInfoPath = [NSString stringWithFormat:@"%@/Applications/%@/LCAppInfo.plist", lcDocFolder, bundleId];
-        infoDict = [NSDictionary dictionaryWithContentsOfFile:bundleInfoPath];
-    }
-    
-    return infoDict[@"LCDataUUID"];
-}
-
 void forEachInstalledNotCurrentLC(BOOL isFree, void (^block)(NSString* scheme, BOOL* isBreak)) {
     Class sharedUtils = NSClassFromString(@"LCSharedUtils");
     for(NSString* scheme in [sharedUtils lcUrlSchemes]) {
@@ -281,7 +264,7 @@ void authenticateUser(void (^completion)(BOOL success, NSError *error)) {
     }
 }
 
-void handleLiveContainerLaunch(NSString* bundleName, NSString* containerFolderName, NSURL* url) {
+static void handleLiveContainerLaunch(NSString *bundleName, NSString *containerFolderName, NSURL *url, LCGuestLaunchTarget *target) {
     // check if there are other LCs is running this app
         NSString* runningLC = [NSClassFromString(@"LCSharedUtils") getContainerUsingLCSchemeWithFolderName:containerFolderName];
         // the app is running in an lc, that lc is not me, also is not my avatar
@@ -294,12 +277,12 @@ void handleLiveContainerLaunch(NSString* bundleName, NSString* containerFolderNa
             return;
         }
         
-        bool isSharedApp = false;
-        NSBundle* bundle = [NSClassFromString(@"LCSharedUtils") findBundleWithBundleId: bundleName isSharedAppOut:&isSharedApp];
-        NSDictionary* lcAppInfo;
-        if(bundle) {
-            lcAppInfo = [NSDictionary dictionaryWithContentsOfURL:[bundle URLForResource:@"LCAppInfo" withExtension:@"plist"]];
+        if (!target && containerFolderName) {
+            target = [NSClassFromString(@"LCSharedUtils") guestLaunchTargetForBundleId:bundleName container:containerFolderName];
         }
+        bool isSharedApp = target.sharedRoot != nil;
+        NSBundle *bundle = target ? [NSBundle bundleWithPath:target.bundlePath] : nil;
+        NSDictionary *lcAppInfo = target.info;
         
         if(!bundle || ([lcAppInfo[@"isHidden"] boolValue] && [NSUserDefaults.lcSharedDefaults boolForKey:@"LCStrictHiding"])) {
             LCShowAppNotFoundAlert(bundleName);
@@ -447,8 +430,10 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         }
         
         NSString* containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
+        LCGuestLaunchTarget *target = nil;
         if(!containerFolderName) {
-            containerFolderName = findDefaultContainerWithBundleId(bundleName);
+            target = [NSClassFromString(@"LCSharedUtils") guestLaunchTargetForBundleId:bundleName container:nil];
+            containerFolderName = target.info[@"LCDataUUID"];
         }
         // current bundlename and container folder name matches OR sidestore is running and we are launching builtinSideStore
         if (([bundleName isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent] && [containerId isEqualToString:containerFolderName]) ||
@@ -467,7 +452,7 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
                 LCShowSwitchAppConfirmation(url, @"SideStore", NO);
                 return LCControlAppURLHandlingStop;
             }
-            handleLiveContainerLaunch(bundleName, containerFolderName, url);
+            handleLiveContainerLaunch(bundleName, containerFolderName, url, target);
         }
         
         return LCControlAppURLHandlingStop;

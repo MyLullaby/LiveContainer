@@ -12,11 +12,6 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
     init() {
         DataManager.shared.model.selectStartupTab()
-        let fm = FileManager()
-        var tempApps: [LCAppModel] = []
-        var tempArm32EmuApps: [LCAppModel] = []
-        var tempHiddenApps: [LCAppModel] = []
-        var tempURLSchemes: Set<String>? = DataManager.shared.model.multiLCStatus != 2 ? Set() : nil
         do {
             try DataManager.shared.model.reloadApps()
         } catch {
@@ -36,23 +31,11 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         do {
             // load document folders
             try fm.createDirectory(at: LCPath.dataPath, withIntermediateDirectories: true)
-            let dataDirs = try fm.contentsOfDirectory(atPath: LCPath.dataPath.path)
-            for dataDir in dataDirs {
-                let dataDirUrl = LCPath.dataPath.appendingPathComponent(dataDir)
-                if !dataDirUrl.hasDirectoryPath {
-                    continue
-                }
-                tempAppDataFolderNames.append(dataDir)
-            }
+            tempAppDataFolderNames = try LCPath.directoryNames(in: LCPath.dataPath)
             
             // load tweak folders
             try fm.createDirectory(at: LCPath.tweakPath, withIntermediateDirectories: true)
-            let tweakDirs = try fm.contentsOfDirectory(atPath: LCPath.tweakPath.path)
-            for tweakDir in tweakDirs {
-                let tweakDirUrl = LCPath.tweakPath.appendingPathComponent(tweakDir)
-                if !tweakDirUrl.hasDirectoryPath {
-                    continue
-                }
+            for tweakDir in try LCPath.directoryNames(in: LCPath.tweakPath) {
                 let folderName = tweakDir.hasSuffix(".disabled") ? String(tweakDir.dropLast(".disabled".count)) : tweakDir
                 if folderName.caseInsensitiveCompare(LCAddOn.folderName) != .orderedSame {
                     tempTweakFolderNames.append(folderName)
@@ -63,8 +46,12 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         }
         
         await MainActor.run { [tempAppDataFolderNames, tempTweakFolderNames] in
-            DataManager.shared.model.appDataFolderNames = tempAppDataFolderNames
-            DataManager.shared.model.tweakFolderNames = tempTweakFolderNames
+            let model = DataManager.shared.model
+            // A guest may have created a container while the startup scan was running.
+            var known = Set(tempAppDataFolderNames)
+            let createdDuringScan = model.appDataFolderNames.filter { known.insert($0).inserted }
+            model.appDataFolderNames = tempAppDataFolderNames + createdDuringScan
+            model.tweakFolderNames = tempTweakFolderNames
         }
     }
     

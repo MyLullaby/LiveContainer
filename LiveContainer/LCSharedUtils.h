@@ -12,6 +12,13 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
     LCReturnToLibraryResultRestart,
 };
 
+// One launch request, one source for the app's path, settings and container.
+@interface LCGuestLaunchTarget : NSObject
+@property (nonatomic, readonly, nonnull) NSString *bundlePath;
+@property (nonatomic, readonly, nonnull) NSDictionary<NSString *, id> *info;
+@property (nonatomic, readonly, nullable) NSURL *sharedRoot;
+@end
+
 @interface LCSharedUtils : NSObject
 + (NSString*) teamIdentifier;
 + (NSString *)appGroupID;
@@ -44,6 +51,9 @@ typedef NS_ENUM(NSInteger, LCReturnToLibraryResult) {
 + (void)moveSharedAppFolderBack;
 + (NSBundle*)findBundleWithBundleId:(NSString*)bundleId isSharedAppOut:(bool*)isSharedAppOut;
 + (void)dumpPreferenceToPath:(NSString*)plistLocationTo dataUUID:(NSString*)dataUUID;
++ (nullable LCGuestLaunchTarget *)guestLaunchTargetForBundleId:(nonnull NSString *)bundleId
+                                                     container:(nullable NSString *)container
+    NS_SWIFT_NAME(guestLaunchTarget(bundleID:container:));
 + (NSString*)findDefaultContainerWithBundleId:(NSString*)bundleId;
 + (NSInteger)lcSchemeIndex:(NSString *)scheme;
 + (BOOL)isValidLCScheme:(NSString *)scheme;

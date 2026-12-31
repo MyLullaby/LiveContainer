@@ -16,7 +16,6 @@ struct LCTabView: View {
     
     @EnvironmentObject var sharedModel : SharedModel
     @EnvironmentObject var sceneDelegate: SceneDelegate
-    @State var shouldToggleMainWindowOpen = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
     @StateObject private var addOnControllers = LCTabControllerStore()
@@ -24,8 +23,6 @@ struct LCTabView: View {
     @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) private var springBoardMode = true
     @State private var springBoardModalTab: String? = nil
 
-    let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
-    
     var body: some View {
         tabRoot
 
@@ -86,19 +83,12 @@ struct LCTabView: View {
             }
         }
         .task {
-            closeDuplicatedWindow()
+            guard sceneDelegate.registerMainWindow() else { return }
             checkLastLaunchError()
             checkTeamId()
             checkAndSaveBundleId()
             checkGetTaskAllow()
             checkPrivateContainerBookmark()
-        }
-        .onReceive(pub) { out in
-            if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
-                if shouldToggleMainWindowOpen {
-                    DataManager.shared.model.mainWindowOpened = false
-                }
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { notification in
             if let info = notification.object as? [String: Any], let url = info["url"] as? URL {
@@ -269,17 +259,6 @@ struct LCTabView: View {
         } else {
             showHiddenAppsPage = true
         }
-    }
-    
-    func closeDuplicatedWindow() {
-        if let session = sceneDelegate.window?.windowScene?.session, DataManager.shared.model.mainWindowOpened {
-            UIApplication.shared.requestSceneSessionDestruction(session, options: nil) { e in
-                print(e)
-            }
-        } else {
-            shouldToggleMainWindowOpen = true
-        }
-        DataManager.shared.model.mainWindowOpened = true
     }
     
     func checkLastLaunchError() {

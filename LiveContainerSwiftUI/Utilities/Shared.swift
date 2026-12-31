@@ -37,6 +37,24 @@ struct LCPath {
     public static let lcGroupDataPath = lcGroupDocPath.appendingPathComponent("Data/Application")
     public static let lcGroupAppGroupPath = lcGroupDocPath.appendingPathComponent("Data/AppGroup")
     public static let lcGroupTweakPath = lcGroupDocPath.appendingPathComponent("Tweaks")
+
+    static func directoryNames(in root: URL) throws -> [String] {
+        // Directory enumeration already returns URLs with the directory flag set.
+        try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [])
+            .compactMap { url in
+                guard url.hasDirectoryPath else { return nil }
+                let name = url.lastPathComponent
+                // Another LC may be restoring a backup in this root.
+                if name.hasPrefix(".LC"), let dash = name.firstIndex(of: "-") {
+                    let prefix = name[..<dash]
+                    if (prefix == ".LCPrevious" || prefix == ".LCRestore" || prefix == ".LCTweakRestore"),
+                       UUID(uuidString: String(name[name.index(after: dash)...])) != nil {
+                        return nil
+                    }
+                }
+                return name
+            }
+    }
     
     public static func ensureAppGroupPaths() throws {
         let fm = FileManager()
@@ -66,6 +84,9 @@ class SharedModel: ObservableObject {
     }
 
     @Published var appRequest: AppRequest?
+    // The tab and presented app lists have separate SwiftUI state but write
+    // to the same library. Reserve it before awaiting the installation URL.
+    @MainActor var appInstallationInProgress = false
     @Published var deepLink: URL?
     @Published var settingsDeepLink: URL?
     
@@ -87,7 +108,6 @@ class SharedModel: ObservableObject {
     @Published var arm32EmuApps : [LCAppModel] = []
     @Published var hiddenApps : [LCAppModel] = []
     
-    @Published var pidCallback : ((NSNumber, Error?) -> Void)? = nil
     
     static let isPhone: Bool = {
         UIDevice.current.userInterfaceIdiom == .phone
@@ -100,14 +120,21 @@ class SharedModel: ObservableObject {
         return false
     }()
     
-    var mainWindowOpened = false
-    
     public static let keychainAccessGroupCount = 128
 
-    func reloadApps() throws {
+    @MainActor
+    func reloadApps(delegate: LCAppModelDelegate? = nil) throws {
         let fm = FileManager.default
-        let existingApps = apps + hiddenApps
-        var loadedApps: [LCAppModel] = []
+        // Only active operations must keep their model. Always reread idle apps
+        // so an install or settings change in another LC is visible on refresh.
+        var activeByPath: [String: LCAppModel] = [:]
+        for app in apps + hiddenApps where app.isAppRunning || app.isSigningInProgress {
+            if let path = app.appInfo.bundlePath(), activeByPath[path] == nil {
+                activeByPath[path] = app
+            }
+        }
+        var visible: [LCAppModel] = []
+        var hidden: [LCAppModel] = []
         var directories = [(LCPath.bundlePath, false)]
         if LCPath.lcGroupDocPath != LCPath.docPath {
             directories.append((LCPath.lcGroupBundlePath, true))
@@ -116,30 +143,29 @@ class SharedModel: ObservableObject {
         for (directory, isShared) in directories {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             for appDir in try fm.contentsOfDirectory(atPath: directory.path) where appDir.hasSuffix(".app") {
-                let path = directory.appendingPathComponent(appDir).path
-                // Keep the model that owns an active launch or signing operation.
-                if let existing = existingApps.first(where: {
-                    $0.appInfo.bundlePath() == path && ($0.isAppRunning || $0.isSigningInProgress)
-                }) {
-                    loadedApps.append(existing)
-                    continue
+                let path = directory.appendingPathComponent(appDir, isDirectory: true).path
+                let app: LCAppModel
+                if let active = activeByPath[path] {
+                    app = active
+                } else {
+                    guard let info = LCAppInfo(bundlePath: path), info.bundleIdentifier() != nil else {
+                        continue
+                    }
+                    info.relativeBundlePath = appDir
+                    info.isShared = isShared
+                    app = LCAppModel(appInfo: info, delegate: delegate)
                 }
-                guard let info = LCAppInfo(bundlePath: path), info.bundleIdentifier() != nil else {
-                    continue
+                if app.uiIsHidden {
+                    hidden.append(app)
+                } else {
+                    visible.append(app)
                 }
-                info.relativeBundlePath = appDir
-                info.isShared = isShared
-                loadedApps.append(LCAppModel(appInfo: info))
             }
         }
 
-        apps = loadedApps.filter { !$0.uiIsHidden }
-        hiddenApps = loadedApps.filter { $0.uiIsHidden }
-        arm32EmuApps = loadedApps.filter { $0.uiIs32bitEmulator }
-        if multiLCStatus != 2 {
-            let schemes = Set(apps.flatMap { $0.appInfo.urlSchemes() as? [String] ?? [] })
-            UserDefaults.lcShared().set(Array(schemes), forKey: "LCGuestURLSchemes")
-        }
+        apps = visible
+        hiddenApps = hidden
+        refreshAppIndexes()
     }
     
     func updateMultiLCStatus() {
@@ -186,47 +212,77 @@ extension LCUITweakHelper: LCUITabSelection {
     }
 }
 
-class AlertHelper<T> : ObservableObject {
-    @Published var show = false
-    private var result : T?
-    private var c : UnsafeContinuation<Void, Never>? = nil
-    
-    func open() async -> T? {
-        await withUnsafeContinuation { c in
-            self.c = c
-            Task { await MainActor.run {
-                self.show = true
-            }}
-        }
-        return self.result
+@MainActor
+class AlertHelper<T>: ObservableObject {
+    private struct Request {
+        let id: UUID
+        let prepare: () -> Void
+        let continuation: CheckedContinuation<T?, Never>
     }
-    
-    func close(result: T?) {
-        if let c {
-            self.result = result
-            c.resume()
-            self.c = nil
-        }
-        DispatchQueue.main.async {
-            self.show = false
-        }
 
+    @Published var show = false
+    private var current: Request?
+    private var waiting: [Request] = []
+    private var dismissing = false
+
+    func open() async -> T? {
+        await enqueue {}
+    }
+
+    fileprivate func enqueue(prepare: @escaping () -> Void) async -> T? {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return nil }
+            return await withCheckedContinuation { continuation in
+                waiting.append(Request(id: id, prepare: prepare, continuation: continuation))
+                presentNext()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.current?.id == id {
+                    self.close(result: nil)
+                } else if let index = self.waiting.firstIndex(where: { $0.id == id }) {
+                    self.waiting.remove(at: index).continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private func presentNext() {
+        guard current == nil, !dismissing, !waiting.isEmpty else { return }
+        let request = waiting.removeFirst()
+        current = request
+        request.prepare()
+        show = true
+    }
+
+    func close(result: T?) {
+        guard let request = current else { return }
+        current = nil
+        dismissing = true
+        show = false
+        request.continuation.resume(returning: result)
+        // An alert button and its dismissal callback can both report completion.
+        // Finish the current update before presenting another request.
+        DispatchQueue.main.async {
+            self.dismissing = false
+            self.presentNext()
+        }
     }
 }
 
 typealias YesNoHelper = AlertHelper<Bool>
 
-class InputHelper : AlertHelper<String> {
+final class InputHelper: AlertHelper<String> {
     @Published var initVal = ""
-    
+
     func open(initVal: String) async -> String? {
-        self.initVal = initVal
-        return await super.open()
+        await enqueue { [weak self] in self?.initVal = initVal }
     }
-    
+
     override func open() async -> String? {
-        self.initVal = ""
-        return await super.open()
+        await open(initVal: "")
     }
 }
 

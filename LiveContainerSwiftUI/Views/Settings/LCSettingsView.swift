@@ -7,6 +7,7 @@
 
 import Foundation
 import CoreImage
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -904,6 +905,7 @@ enum LCWallpaperPreset: String, CaseIterable, Identifiable {
 
 final class LCWallpaperStore: ObservableObject {
     static let shared = LCWallpaperStore()
+    private static let maxPixelSize = 2400
     
     private let defaults = LCUtils.appGroupUserDefault
     
@@ -954,8 +956,10 @@ final class LCWallpaperStore: ObservableObject {
     }
 
     private func recalculateTextColorCache() {
-        cachedLightTextForLight = calculateLightText(for: activeCustomImage(darkMode: false))
-        cachedLightTextForDark = calculateLightText(for: activeCustomImage(darkMode: true))
+        let light = activeCustomImage(darkMode: false)
+        let dark = activeCustomImage(darkMode: true)
+        cachedLightTextForLight = calculateLightText(for: light)
+        cachedLightTextForDark = light === dark ? cachedLightTextForLight : calculateLightText(for: dark)
     }
 
     private func calculateLightText(for image: UIImage?) -> Bool {
@@ -965,7 +969,9 @@ final class LCWallpaperStore: ObservableObject {
         let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: ci, kCIInputExtentKey: CIVector(cgRect: extent)])
         let context = CIContext(options: [.workingColorSpace: NSNull()])
         var pixel = [UInt8](repeating: 0, count: 4)
-        if let output = filter?.outputImage { _ = context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil) }
+        if let output = filter?.outputImage {
+            context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+        }
         return (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) < 145
     }
     
@@ -982,34 +988,46 @@ final class LCWallpaperStore: ObservableObject {
         self.blurRadius = defaults.object(forKey: "LCWallpaperBlur") as? Double ?? 0
         self.dimOpacity = defaults.object(forKey: "LCWallpaperDim") as? Double ?? 0.12
         self.useLightText = defaults.object(forKey: "LCWallpaperLightText") as? Bool ?? savedPreset.defaultLightText
-        self.customImage = Self.loadImage(from: customImageURL)
         self.customLightImage = Self.loadImage(from: customLightImageURL)
         self.customDarkImage = Self.loadImage(from: customDarkImageURL)
+        if customLightImage == nil && customDarkImage == nil {
+            self.customImage = Self.loadImage(from: customImageURL)
+        }
         recalculateTextColorCache()
     }
     
     private static func loadImage(from url: URL) -> UIImage? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
+        // Older versions rendered the 2400-point image at the screen scale.
+        // Decode those files at the display limit without rewriting them.
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: thumbnail)
     }
-    
-    func saveCustomImage(_ image: UIImage) {
-        saveCustomImage(image, dark: false)
+
+    private static func targetSize(points: CGSize, imageScale: CGFloat) -> CGSize {
+        let scale = min(imageScale, CGFloat(maxPixelSize) / max(points.width, points.height))
+        return CGSize(width: points.width * scale, height: points.height * scale)
     }
-    func saveCustomImage(_ image: UIImage, dark: Bool) {
-        let maxSide: CGFloat = 2400
-        let size = image.size
-        let scale = min(1.0, maxSide / max(size.width, size.height))
-        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
+
+    func saveCustomImage(_ image: UIImage, dark: Bool) throws {
+        let targetSize = Self.targetSize(points: image.size, imageScale: image.scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         let resized = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
-        guard let data = resized.jpegData(compressionQuality: 0.85) else { return }
-        try? FileManager.default.createDirectory(at: customImageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let data = resized.jpegData(compressionQuality: 0.85) else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.createDirectory(at: customImageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let url = dark ? customDarkImageURL : customLightImageURL
-        try? data.write(to: url, options: .atomic)
+        try data.write(to: url, options: .atomic)
         DispatchQueue.main.async {
+            self.customImage = nil
             if dark { self.customDarkImage = resized } else { self.customLightImage = resized }
             self.recalculateTextColorCache()
             self.preset = .custom
@@ -1131,6 +1149,8 @@ struct LCWallpaperSettingsView: View {
     @ObservedObject private var store = LCWallpaperStore.shared
     @State private var showingPhotoPicker = false
     @State private var choosingDarkWallpaper = false
+    @State private var errorShow = false
+    @State private var errorInfo = ""
     @Environment(\.colorScheme) private var colorScheme
 
     private var usesLightText: Bool {
@@ -1213,9 +1233,19 @@ struct LCWallpaperSettingsView: View {
         .navigationTitle("lc.wallpaper.title".loc)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingPhotoPicker) {
-            LCPhotoLibraryPicker { image in
-                store.saveCustomImage(image, dark: choosingDarkWallpaper)
+            LCPhotoLibraryPicker { [choosingDarkWallpaper] image in
+                do {
+                    try store.saveCustomImage(image, dark: choosingDarkWallpaper)
+                } catch {
+                    DispatchQueue.main.async {
+                        errorInfo = error.localizedDescription
+                        errorShow = true
+                    }
+                }
             }
+        }
+        .alert("lc.common.error".loc, isPresented: $errorShow) {} message: {
+            Text(errorInfo)
         }
     }
 }

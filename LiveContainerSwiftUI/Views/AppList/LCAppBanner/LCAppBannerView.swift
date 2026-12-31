@@ -133,18 +133,22 @@ final class LCAppBannerRootView: UIView {
     ) {
         let isDark = iconStyle == 1 || (iconStyle == 2 && traitCollection.userInterfaceStyle == .dark)
         let icon = appInfo.iconIsDarkIcon(isDark) ?? UIImage()
-        let mainColor = Self.extractMainHueColor(appInfo: appInfo, icon: icon, iconStyle: iconStyle, traitCollection: traitCollection)
-        let accentColor = dynamicColors ? mainColor : (UIColor(named: "FontColor") ?? .systemBlue)
+        let accentColor = dynamicColors
+            ? Self.extractMainHueColor(appInfo: appInfo, icon: icon, isDark: isDark)
+            : (UIColor(named: "FontColor") ?? .systemBlue)
         let textColor = Self.readableTextColor(for: accentColor, traitCollection: traitCollection)
+        let title = model.preferredDisplayName
+        let versionText = "\(model.version) - \(model.bundleIdentifier)"
+        let containerText = model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc
 
         iconImageView.image = icon
-        nameLabel.text = model.preferredDisplayName
+        nameLabel.text = title
         nameLabel.textColor = .label
-        versionLabel.text = "\(model.version) - \(model.bundleIdentifier)"
+        versionLabel.text = versionText
         versionLabel.textColor = textColor
         remarkLabel.text = nil
         remarkLabel.isHidden = true
-        containerLabel.text = model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc
+        containerLabel.text = containerText
         containerLabel.textColor = textColor
 
         sharedBadge.isHidden = true
@@ -153,7 +157,7 @@ final class LCAppBannerRootView: UIView {
         bit32Badge.isHidden = true
 
         visualBackgroundView.backgroundColor = dynamicColors
-            ? mainColor.withAlphaComponent(0.5)
+            ? accentColor.withAlphaComponent(0.5)
             : (UIColor(named: "AppBannerBG") ?? .secondarySystemBackground)
         runControl.update(
             color: accentColor,
@@ -162,16 +166,15 @@ final class LCAppBannerRootView: UIView {
             isEnabled: !model.isAppRunning
         )
 
-        var accessibilityParts = [model.preferredDisplayName, "\(model.version) - \(model.bundleIdentifier)"]
-        if !model.uiRemark.isEmpty && model.preferredDisplayName != model.displayName {
+        var accessibilityParts = [title, versionText]
+        if !model.uiRemark.isEmpty && title != model.displayName {
             accessibilityParts.append(model.displayName)
         }
-        accessibilityParts.append(model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc)
+        accessibilityParts.append(containerText)
         detailStack.accessibilityLabel = accessibilityParts.joined(separator: ", ")
     }
 
-    private static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, iconStyle: Int, traitCollection: UITraitCollection) -> UIColor {
-        let isDark = iconStyle == 1 || (iconStyle == 2 && traitCollection.userInterfaceStyle == .dark)
+    private static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, isDark: Bool) -> UIColor {
         if isDark, let cachedColor = appInfo.cachedColorDark {
             return cachedColor
         }

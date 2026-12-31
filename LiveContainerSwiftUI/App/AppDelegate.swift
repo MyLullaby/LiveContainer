@@ -51,16 +51,35 @@ import Intents
 
 class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make SceneDelegate conform ObservableObject
     static let guestWindowControlsKey = "LCGuestWindowPreferMinimalControls"
+    @objc private(set) static weak var mainWindowScene: UIWindowScene?
+    private(set) weak var windowScene: UIWindowScene?
     var window: UIWindow?
     @AppStorage("LCSpringBoardMode", store: LCUtils.appGroupUserDefault) private var springBoardMode = true
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        self.window = (scene as? UIWindowScene)?.keyWindow
+        windowScene = scene as? UIWindowScene
+        window = windowScene?.keyWindow
         if let preference = connectionOptions.userActivities.compactMap({ $0.userInfo?[Self.guestWindowControlsKey] as? Bool }).first {
             var info = session.userInfo ?? [:]
             info[Self.guestWindowControlsKey] = preference
             session.userInfo = info
         }
+    }
+
+    func registerMainWindow() -> Bool {
+        guard let windowScene else { return false }
+        if let main = Self.mainWindowScene, main !== windowScene {
+            UIApplication.shared.requestSceneSessionDestruction(windowScene.session, options: nil) { error in
+                NSLog("[LC] %@", error.localizedDescription)
+            }
+            return false
+        }
+        Self.mainWindowScene = windowScene
+        return true
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        if Self.mainWindowScene === scene { Self.mainWindowScene = nil }
     }
 
     @available(iOS 26.0, *)

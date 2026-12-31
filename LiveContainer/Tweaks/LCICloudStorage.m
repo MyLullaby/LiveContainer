@@ -1493,5 +1493,5 @@ void LCICloudStorageHooksInit(NSString *guestBundleId, NSDictionary *guestAppInf
         LCICloudInstallHook(ukvsClass, @selector(synchronize), (IMP)hook_UKVS_synchronize, NULL);
     });
 
-    LCDebugLog(@"iCloud", @"init external=%d root=%@ defaultContainer=%@", g_isExternalBacking, g_ubiquityBaseRootURL.path, g_defaultContainerID);
+    LCLaunchLog(@"iCloud", @"init external=%d root=%@ defaultContainer=%@", g_isExternalBacking, g_ubiquityBaseRootURL.path, g_defaultContainerID);
 }

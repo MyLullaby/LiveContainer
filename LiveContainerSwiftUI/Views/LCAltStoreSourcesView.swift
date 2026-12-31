@@ -118,6 +118,7 @@ final class AltStoreSourcesViewModel: ObservableObject {
         let id: URL
         let url: URL
         var source: AltStoreSource?
+        var contentHash: SHA256.Digest?
         var isLoading: Bool
         var error: String?
         
@@ -155,14 +156,25 @@ final class AltStoreSourcesViewModel: ObservableObject {
     private let defaultsKey = "LCAltStoreSourceURLs"
 
     private let cacheDirectoryName = "AltStoreSourceCache"
+    private static let cacheQueue = DispatchQueue(label: "LC.SourceCache", qos: .utility)
     private var hasLoadedSources = false
+    private var refreshIDs: [URL: UUID] = [:]
     
     func loadSourcesIfNeeded() {
         guard !hasLoadedSources else { return }
         hasLoadedSources = true
-        loadStoredSources()
+        let stored = UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []
+        var seen = Set<URL>()
+        let urls = stored.compactMap { URL(string: $0) }.filter { seen.insert($0).inserted }
+        guard !urls.isEmpty else { return }
+        let batch = UUID()
+        for url in urls { refreshIDs[url] = batch }
+        sources = urls.map { SourceItem(url: $0, isLoading: true) }
+        isRefreshingAll = true
         Task {
-            await refreshAllSources()
+            defer { isRefreshingAll = false }
+            let pending = await loadCachedSources(urls, batch: batch)
+            await refreshBatch(pending)
         }
     }
     
@@ -182,6 +194,7 @@ final class AltStoreSourcesViewModel: ObservableObject {
     }
     
     func removeSource(_ item: SourceItem) {
+        refreshIDs[item.url] = nil
         sources.removeAll { $0.id == item.id }
         persistSources()
         removeCache(for: item.url)
@@ -192,57 +205,86 @@ final class AltStoreSourcesViewModel: ObservableObject {
     }
     
     func refreshAllSources() async {
-        guard !sources.isEmpty else {
-            return
-        }
+        guard !sources.isEmpty, !isRefreshingAll else { return }
         isRefreshingAll = true
-        for url in sources.map({ $0.url }) {
-            await refreshSource(url: url)
-        }
-        isRefreshingAll = false
+        defer { isRefreshingAll = false }
+
+        await refreshBatch(sources.map(\.url))
     }
-    
+
+    private func refreshBatch(_ pending: [URL]) async {
+        // Keep a bounded number of requests and decoded feeds in flight.
+        var urls = pending.makeIterator()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 {
+                guard let url = urls.next() else { break }
+                group.addTask { await self.refreshSource(url: url) }
+            }
+            while await group.next() != nil {
+                if !Task.isCancelled, let url = urls.next() {
+                    group.addTask { await self.refreshSource(url: url) }
+                }
+            }
+        }
+    }
+
     private func refreshSource(url: URL) async {
-        guard let index = sources.firstIndex(where: { $0.url == url }) else {
-            return
+        guard refreshIDs[url] == nil, let index = sources.firstIndex(where: { $0.url == url }) else { return }
+        let id = UUID()
+        refreshIDs[url] = id
+        defer {
+            if refreshIDs[url] == id { refreshIDs[url] = nil }
         }
-        sources[index].isLoading = true
-        sources[index].error = nil
-        let previousData = cachedData(for: url)
+        var item = sources[index]
+        item.isLoading = true
+        item.error = nil
+        sources[index] = item
         do {
-            let (source, data) = try await AltStoreSourceLoader.load(from: url)
-            guard let sourceIndex = sources.firstIndex(where: { $0.url == url }) else {
-                return
+            let result = try await AltStoreSourceLoader.load(from: url, previousHash: item.contentHash)
+            guard refreshIDs[url] == id else { return }
+            if let (source, data, hash) = result {
+                item.source = source
+                item.contentHash = hash
+                storeCache(data, for: url)
             }
-            if let previousData, previousData == data {
-                sources[sourceIndex].isLoading = false
-                return
-            }
-            sources[sourceIndex].source = source
-            sources[sourceIndex].isLoading = false
-            storeCache(data, for: url)
         } catch {
-            if let sourceIndex = sources.firstIndex(where: { $0.url == url }) {
-                sources[sourceIndex].error = error.localizedDescription
-                sources[sourceIndex].isLoading = false
+            item.error = error.localizedDescription
+        }
+        guard refreshIDs[url] == id, let current = sources.firstIndex(where: { $0.url == url }) else { return }
+        item.isLoading = false
+        sources[current] = item
+    }
+
+    private func loadCachedSources(_ urls: [URL], batch: UUID) async -> [URL] {
+        // Decode the local catalog before networking, even when a source is offline.
+        let paths = urls.map { ($0, cacheFileURL(for: $0)) }
+        let cached: [URL: (AltStoreSource, SHA256.Digest)] = await withCheckedContinuation { continuation in
+            Self.cacheQueue.async {
+                var results: [URL: (AltStoreSource, SHA256.Digest)] = [:]
+                for (url, path) in paths {
+                    guard let path, let data = try? Data(contentsOf: path),
+                          let source = try? AltStoreSourceLoader.decode(from: data, baseURL: url) else { continue }
+                    results[url] = (source, SHA256.hash(data: data))
+                }
+                continuation.resume(returning: results)
             }
         }
-    }
-    
-    private func loadStoredSources() {
-        let defaults = UserDefaults.standard
-        let stored = defaults.array(forKey: defaultsKey) as? [String] ?? []
-        let urls = stored.compactMap { URL(string: $0) }
-        self.sources = urls.map { SourceItem(url: $0, isLoading: false) }
-        for index in sources.indices {
-            let url = sources[index].url
-            if let data = cachedData(for: url),
-               let cachedSource = try? AltStoreSourceLoader.decode(from: data, baseURL: url) {
-                sources[index].source = cachedSource
+        var updated = sources
+        var pending: [URL] = []
+        for index in updated.indices {
+            let url = updated[index].url
+            guard refreshIDs[url] == batch else { continue }
+            pending.append(url)
+            refreshIDs[url] = nil
+            if let (source, hash) = cached[url] {
+                updated[index].source = source
+                updated[index].contentHash = hash
             }
         }
+        sources = updated
+        return pending
     }
-    
+
     private func persistSources() {
         let urls = sources.map { $0.url.absoluteString }
         UserDefaults.standard.set(urls, forKey: defaultsKey)
@@ -267,20 +309,13 @@ final class AltStoreSourcesViewModel: ObservableObject {
 }
 
 private extension AltStoreSourcesViewModel {
-    func cachedData(for url: URL) -> Data? {
-        guard let fileURL = cacheFileURL(for: url) else { return nil }
-        return try? Data(contentsOf: fileURL)
-    }
-    
     func storeCache(_ data: Data, for url: URL) {
         guard let fileURL = cacheFileURL(for: url) else { return }
-        do {
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // Ignore cache write errors
+        Self.cacheQueue.async {
+            try? data.write(to: fileURL, options: .atomic)
         }
     }
-    
+
     func cacheFileURL(for url: URL) -> URL? {
         guard let directory = ensureCacheDirectory() else { return nil }
         let fileName = cacheFileName(for: url)
@@ -309,45 +344,39 @@ private extension AltStoreSourcesViewModel {
     
     func removeCache(for url: URL) {
         guard let fileURL = cacheFileURL(for: url) else { return }
-        do {
-            try FileManager.default.removeItem(at: fileURL)
-        } catch {
-            // Ignore cache removal errors
+        Self.cacheQueue.async {
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 }
 
-enum AltStoreSourceLoader {
-    static func load(from url: URL) async throws -> (AltStoreSource, Data) {
+struct AltStoreSourceLoader {
+    // A decoder owns its formatters. Different feeds can be decoded concurrently.
+    private let isoDate = ISO8601DateFormatter()
+    private let shortDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func load(from url: URL, previousHash: SHA256.Digest?) async throws -> (AltStoreSource, Data, SHA256.Digest)? {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let httpResponse = response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
             throw NSError(domain: "AltStoreSource", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(httpResponse.statusCode)"])
         }
+        let hash = SHA256.hash(data: data)
+        if hash == previousHash { return nil }
         let source = try decode(from: data, baseURL: url)
-        return (source, data)
+        return (source, data, hash)
     }
     
     static func decode(from data: Data, baseURL: URL) throws -> AltStoreSource {
-        try decodeSource(from: data, baseURL: baseURL)
+        try AltStoreSourceLoader().decodeSource(from: data, baseURL: baseURL)
     }
     
-    private static func decodeSource(from data: Data, baseURL: URL) throws -> AltStoreSource {
+    private func decodeSource(from data: Data, baseURL: URL) throws -> AltStoreSource {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom({ decoder in
-            let container = try decoder.singleValueContainer()
-            let rawValue = try container.decode(String.self)
-            if let isoDate = ISO8601DateFormatter().date(from: rawValue) {
-                return isoDate
-            }
-            let shortFormatter = DateFormatter()
-            shortFormatter.dateFormat = "yyyy-MM-dd"
-            if let shortDate = shortFormatter.date(from: rawValue) {
-                return shortDate
-            }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date format: \(rawValue)")
-        })
-        
         let response = try decoder.decode(AltStoreSourceResponse.self, from: data)
         guard let name = response.name else {
             throw NSError(domain: "AltStoreSource", code: 0, userInfo: [NSLocalizedDescriptionKey: "lc.sources.error.malformed".loc])
@@ -368,7 +397,7 @@ enum AltStoreSourceLoader {
         )
     }
     
-    private static func buildApp(from response: AltStoreSourceAppResponse, baseURL: URL, fallbackTint: String?) -> AltStoreSourceApp? {
+    private func buildApp(from response: AltStoreSourceAppResponse, baseURL: URL, fallbackTint: String?) -> AltStoreSourceApp? {
         guard let name = response.name,
               let bundleIdentifier = response.bundleIdentifier else {
             return nil
@@ -392,7 +421,7 @@ enum AltStoreSourceLoader {
         )
     }
     
-    private static func buildVersions(from response: AltStoreSourceAppResponse, baseURL: URL) -> [AltStoreSourceAppVersion] {
+    private func buildVersions(from response: AltStoreSourceAppResponse, baseURL: URL) -> [AltStoreSourceAppVersion] {
         guard let versions = response.versions else { return [] }
         return versions.compactMap { version in
             guard let versionString = version.version,
@@ -411,7 +440,7 @@ enum AltStoreSourceLoader {
         }
     }
     
-    private static func buildLegacyVersion(from response: AltStoreSourceAppResponse, baseURL: URL) -> AltStoreSourceAppVersion? {
+    private func buildLegacyVersion(from response: AltStoreSourceAppResponse, baseURL: URL) -> AltStoreSourceAppVersion? {
         guard let versionString = response.version,
               let downloadURLString = response.downloadURL,
               let downloadURL = url(for: downloadURLString, baseURL: baseURL) else {
@@ -427,17 +456,12 @@ enum AltStoreSourceLoader {
         )
     }
     
-    private static func parseDate(_ value: String?) -> Date? {
+    private func parseDate(_ value: String?) -> Date? {
         guard let value else { return nil }
-        if let isoDate = ISO8601DateFormatter().date(from: value) {
-            return isoDate
-        }
-        let shortFormatter = DateFormatter()
-        shortFormatter.dateFormat = "yyyy-MM-dd"
-        return shortFormatter.date(from: value)
+        return isoDate.date(from: value) ?? shortDate.date(from: value)
     }
     
-    private static func url(for string: String?, baseURL: URL) -> URL? {
+    private func url(for string: String?, baseURL: URL) -> URL? {
         guard let string = string, !string.isEmpty else { return nil }
         if let absoluteURL = URL(string: string), absoluteURL.scheme != nil {
             return absoluteURL
@@ -445,7 +469,7 @@ enum AltStoreSourceLoader {
         return URL(string: string, relativeTo: baseURL)?.absoluteURL
     }
     
-    private static func color(from hex: String?) -> Color? {
+    private func color(from hex: String?) -> Color? {
         guard let hex = hex else { return nil }
         return Color(hexString: hex)
     }
@@ -493,6 +517,7 @@ struct LCSourcesView: View {
     @State private var isShowingUpdates = false
     @State private var cachedCatalogIndex = AltStoreCatalogIndex.empty
     @State private var cachedUpdateCount = 0
+    @State private var indexedSourceIDs: [UUID] = []
     
     @EnvironmentObject private var sharedModel : SharedModel
     
@@ -513,10 +538,12 @@ struct LCSourcesView: View {
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
+                    let sections = viewModel.sources.map { (item: $0, apps: filteredApps(for: $0)) }
                     ScrollView {
                         LazyVStack(spacing: 16) {
-                            ForEach(viewModel.sources, id: \.id) { item in
-                                let apps = filteredApps(for: item)
+                            ForEach(sections, id: \.item.id) { section in
+                                let item = section.item
+                                let apps = section.apps
                                 AltStoreSourceSectionView(
                                     item: item,
                                     filteredApps: apps,
@@ -531,7 +558,7 @@ struct LCSourcesView: View {
                                 .animation(.easeInOut, value: apps.count)
                             }
                             
-                            if totalFilteredAppCount == 0 {
+                            if sections.allSatisfy({ $0.apps.isEmpty }) {
                                 VStack(spacing: 8) {
                                     Text("lc.sources.section.noApps".loc)
                                         .foregroundStyle(.gray)
@@ -628,7 +655,7 @@ struct LCSourcesView: View {
         .sheet(isPresented: $isShowingUpdates) {
             LCSourcesUpdatesSheet(
                 catalogIndex: cachedCatalogIndex,
-                installedApps: sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : []),
+                installedApps: visibleInstalledApps,
                 isPresented: $isShowingUpdates,
                 onInstallURL: { url in
                     isShowingUpdates = false
@@ -638,14 +665,11 @@ struct LCSourcesView: View {
                 }
             )
         }
-        .searchable(text: $searchContext.query, placement: .navigationBarDrawer(displayMode: .always))
-        .onReceive(viewModel.$sources) { sources in
-            recomputeUpdateCatalog(sources: sources)
-        }
-        .onReceive(sharedModel.$apps) { _ in
+        .modifier(LCSearchField(input: searchContext.input, placement: .navigationBarDrawer(displayMode: .always)))
+        .onChange(of: loadedSourceIDs) { _ in
             recomputeUpdateCatalog()
         }
-        .onReceive(sharedModel.$isHiddenAppUnlocked) { _ in
+        .onChange(of: visibleInstalledApps) { _ in
             recomputeUpdateCatalog()
         }
 
@@ -653,6 +677,7 @@ struct LCSourcesView: View {
             if sharedModel.selectedTab == "sources" || LCUtils.appGroupUserDefault.object(forKey: "LCSpringBoardMode") == nil || LCUtils.appGroupUserDefault.bool(forKey: "LCSpringBoardMode") {
                 viewModel.loadSourcesIfNeeded()
             }
+            recomputeUpdateCatalog()
             expandedSources = []
             if !isViewAppeared {
                 guard sharedModel.selectedTab == "sources", let link = sharedModel.deepLink else { return }
@@ -666,9 +691,8 @@ struct LCSourcesView: View {
                 viewModel.loadSourcesIfNeeded()
             }
         }
-        .onChange(of: viewModel.sources) { newSources in
-            let newSet = Set(newSources.map { $0.id })
-            expandedSources = expandedSources.intersection(newSet)
+        .onChange(of: viewModel.sources.map(\.id)) { ids in
+            expandedSources.formIntersection(ids)
         }
         .onChange(of: sharedModel.deepLink) { link in
             guard sharedModel.selectedTab == "sources", let link else { return }
@@ -681,20 +705,14 @@ struct LCSourcesView: View {
         !searchContext.debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     
-    private var totalFilteredAppCount: Int {
-        viewModel.sources.reduce(0) { partialResult, item in
-            partialResult + filteredApps(for: item).count
-        }
-    }
-    
     private func filteredApps(for item: AltStoreSourcesViewModel.SourceItem) -> [AltStoreSourceApp] {
         guard let source = item.source else { return [] }
         let query = searchContext.debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             return source.apps
         }
+        let lower = query.lowercased()
         return source.apps.filter { app in
-            let lower = query.lowercased()
             if app.name.lowercased().contains(lower) {
                 return true
             }
@@ -723,37 +741,36 @@ struct LCSourcesView: View {
         return true
     }
     
-    private func recomputeUpdateCatalog(sources: [AltStoreSourcesViewModel.SourceItem]? = nil) {
-        let sourceList = sources ?? viewModel.sources
-        let snapshots = sourceList.compactMap { item -> AltStoreCatalogSourceSnapshot? in
-            guard let source = item.source else { return nil }
-            return AltStoreCatalogSourceSnapshot(
-                url: item.url,
-                displayName: item.displayName,
-                iconURL: source.iconURL,
-                source: source
-            )
+    private var visibleInstalledApps: [LCAppModel] {
+        sharedModel.isHiddenAppUnlocked ? sharedModel.apps + sharedModel.hiddenApps : sharedModel.apps
+    }
+
+    private var loadedSourceIDs: [UUID] {
+        viewModel.sources.compactMap { $0.source?.id }
+    }
+
+    private func recomputeUpdateCatalog() {
+        let ids = loadedSourceIDs
+        if ids != indexedSourceIDs {
+            let snapshots = viewModel.sources.compactMap { item -> AltStoreCatalogSourceSnapshot? in
+                guard let source = item.source else { return nil }
+                return AltStoreCatalogSourceSnapshot(
+                    url: item.url, displayName: item.displayName, iconURL: source.iconURL, source: source
+                )
+            }
+            cachedCatalogIndex = AltStoreCatalogIndex.build(from: snapshots)
+            indexedSourceIDs = ids
         }
-        let index = AltStoreCatalogIndex.build(from: snapshots)
-        let apps = sharedModel.apps + (sharedModel.isHiddenAppUnlocked ? sharedModel.hiddenApps : [])
-        var count = 0
-        for app in apps {
-            guard let bundleId = app.appInfo.bundleIdentifier(), !bundleId.isEmpty else { continue }
-            let groups = index.versionGroups(
-                forBundleId: bundleId,
-                installedVersion: app.appInfo.version(),
-                installedBuild: app.appInfo.info()?["CFBundleVersion"] as? String,
-                preferredSourceURL: nil,
-                ignoredUpdateKey: nil
-            )
-            if groups.contains(where: { $0.relation == .update }) {
+        let index = cachedCatalogIndex
+        cachedUpdateCount = visibleInstalledApps.reduce(into: 0) { count, app in
+            if let bundle = app.appInfo.bundleIdentifier(),
+               index.hasUpdate(forBundleId: bundle, installedVersion: app.appInfo.version(),
+                               installedBuild: app.appInfo.lcInstalledBuildVersion) {
                 count += 1
             }
         }
-        cachedCatalogIndex = index
-        cachedUpdateCount = count
     }
-    
+
     @MainActor
     private func install(app: AltStoreSourceApp) {
         guard let downloadURL = app.latestVersion?.downloadURL else {
@@ -1177,7 +1194,7 @@ private struct LCSourcesUpdatesSheet: View {
         installedApps.compactMap { app in
             guard let bundleId = app.appInfo.bundleIdentifier(), !bundleId.isEmpty else { return nil }
             let installedVersion = app.appInfo.version() ?? ""
-            let installedBuild = app.appInfo.info()?["CFBundleVersion"] as? String
+            let installedBuild = app.appInfo.lcInstalledBuildVersion
             let groups = catalogIndex.versionGroups(
                 forBundleId: bundleId,
                 installedVersion: installedVersion,
@@ -1198,12 +1215,10 @@ private struct LCSourcesUpdatesSheet: View {
         }
     }
     
-    private var updatableEntries: [MatchedAppEntry] {
-        matchedEntries.filter { $0.latestUpdate != nil }
-    }
-    
     var body: some View {
-        NavigationView {
+        let matchedEntries = self.matchedEntries
+        let updatableEntries = matchedEntries.filter { $0.latestUpdate != nil }
+        return NavigationView {
             List {
                 if !updatableEntries.isEmpty {
                     Section("可更新 (\(updatableEntries.count))") {

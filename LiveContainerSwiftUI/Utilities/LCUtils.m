@@ -33,10 +33,17 @@
 
 - (void)lc_activateGuestSceneForRequest:(UISceneSessionActivationRequest *)request
                           errorHandler:(void (^)(NSError *))errorHandler API_AVAILABLE(ios(26.0)) {
-    if (request.userActivity) {
-        [MultitaskWindowManager prepareGuestWindowActivity:request.userActivity];
+    NSString *activationID = request.userActivity ? [MultitaskWindowManager prepareGuestWindowActivity:request.userActivity] : nil;
+    if (!activationID) {
+        [self lc_activateGuestSceneForRequest:request errorHandler:errorHandler];
+        return;
     }
-    [self lc_activateGuestSceneForRequest:request errorHandler:errorHandler];
+    [self lc_activateGuestSceneForRequest:request errorHandler:^(NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [MultitaskWindowManager guestWindowActivationFailed:activationID error:error];
+        });
+        if (errorHandler) errorHandler(error);
+    }];
 }
 @end
 
@@ -77,7 +84,10 @@
 }
 
 + (void)launchMultitaskGuestApp:(NSString *)displayName
-   preferMinimalWindowControls:(BOOL)preferMinimalWindowControls
+                       bundleId:(NSString *)bundleId
+                       dataUUID:(NSString *)dataUUID
+                      launchURL:(NSString *)launchURL
+    preferMinimalWindowControls:(BOOL)preferMinimalWindowControls
              completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
     if(!self.liveProcessBundleIdentifier) {
         NSError *error = [NSError errorWithDomain:displayName code:2 userInfo:@{NSLocalizedDescriptionKey: @"LiveProcess extension not found. Please reinstall LiveContainer and select Keep Extensions"}];
@@ -85,29 +95,25 @@
         return;
     }
     
-    NSUserDefaults *lcUserDefaults = NSUserDefaults.standardUserDefaults;
-    NSString* bundleId = [lcUserDefaults stringForKey:@"selected"];
-    NSString* dataUUID = [lcUserDefaults stringForKey:@"selectedContainer"];
-    
-    [lcUserDefaults removeObjectForKey:@"selected"];
-    [lcUserDefaults removeObjectForKey:@"selectedContainer"];
-    
     dispatch_async(dispatch_get_main_queue(), ^{
         if (@available(iOS 16.1, *)) {
             if(UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
                 if (@available(iOS 26.0, *)) {
                     [UIApplication lc_prepareGuestWindowControls];
                 }
-                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId
+                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId launchURL:launchURL
                                          preferMinimalWindowControls:preferMinimalWindowControls pidCallback:completionHandler];
-                MultitaskDockManager *dock = [MultitaskDockManager shared];
-                [dock addRunningApp:displayName appUUID:dataUUID view:nil];
                 return;
             }
         }
         
-        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
-        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC];
+        UIViewController *rootVC = SceneDelegate.mainWindowScene.keyWindow.rootViewController;
+        if (!rootVC.view.subviews.firstObject) {
+            if (completionHandler) completionHandler(nil, [NSError errorWithDomain:@"LiveProcess" code:4
+                userInfo:@{NSLocalizedDescriptionKey: @"Cannot open a virtual window without a host view."}]);
+            return;
+        }
+        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID launchURL:launchURL rootVC:rootVC];
         // Wire PID callback
         launcherView.pidAvailableHandler = completionHandler;
         launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;

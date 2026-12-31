@@ -12,30 +12,24 @@ enum MultitaskMode : Int {
 
 @objc class MultitaskManager : NSObject {
     static private let lock = NSLock()
-    static private var usingMultitaskContainers : [String] = []
+    static private var usingMultitaskContainers = Set<String>()
     
     @objc class func registerMultitaskContainer(container: String) {
         lock.lock()
         defer { lock.unlock() }
-        if !usingMultitaskContainers.contains(container) {
-            usingMultitaskContainers.append(container)
-        }
+        usingMultitaskContainers.insert(container)
     }
     
     @objc class func unregisterMultitaskContainer(container: String) {
         lock.lock()
         defer { lock.unlock() }
-        usingMultitaskContainers.removeAll(where: { c in
-            return c == container
-        })
+        usingMultitaskContainers.remove(container)
     }
     
     @objc class func isUsing(container: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return usingMultitaskContainers.contains { c in
-            return c == container
-        }
+        return usingMultitaskContainers.contains(container)
     }
     
     @objc class func isMultitasking() -> Bool {

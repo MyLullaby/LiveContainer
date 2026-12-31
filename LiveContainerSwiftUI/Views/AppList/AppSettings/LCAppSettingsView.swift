@@ -124,12 +124,12 @@ struct LCAppSettingsView: View {
                 if !model.uiIsShared {
                     if LCSharedUtils.appGroupID() != nil {
                         Button("lc.appSettings.toSharedApp".loc) {
-                            Task { await moveToAppGroup()}
+                            Task { await moveApp(toShared: true) }
                         }
                     }
                 } else if sharedModel.multiLCStatus != 2 {
                     Button("lc.appSettings.toPrivateApp".loc) {
-                        Task { await movePrivateDoc() }
+                        Task { await moveApp(toShared: false) }
                     }
                 }
             } header: {
@@ -536,7 +536,7 @@ struct LCAppSettingsView: View {
         model.isAppRunning = true
         defer { exportingIPA = false; exportingMode = nil; model.isAppRunning = false }
         do {
-            for container in appInfo.containers {
+            for container in model.uiContainers {
                 if LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) != nil {
                     throw LCPluginError("请先退出正在运行的应用，再导出 IPA。")
                 }
@@ -660,24 +660,6 @@ struct LCAppSettingsView: View {
         guard let displayName = await renameFolderInput.open(initVal: newName), displayName != "" else {
             return
         }
-        let fm = FileManager()
-        let dest : URL
-        if model.uiIsShared {
-            dest = LCPath.lcGroupDataPath.appendingPathComponent(newName)
-        } else {
-            dest = LCPath.dataPath.appendingPathComponent(newName)
-        }
-        
-        do {
-            try fm.createDirectory(at: dest, withIntermediateDirectories: false)
-        } catch {
-            errorShow = true
-            errorInfo = error.localizedDescription
-            return
-        }
-        
-        sharedModel.appDataFolderNames.append(newName)
-        let newContainer = LCContainer(folderName: newName, name: displayName, isShared: model.uiIsShared)
         // assign keychain group
         var keychainGroupSet : Set<Int> = Set(minimumCapacity: 3)
         for i in 0..<SharedModel.keychainAccessGroupCount {
@@ -692,6 +674,18 @@ struct LCAppSettingsView: View {
             return
         }
         
+        let root = model.uiIsShared ? LCPath.lcGroupDataPath : LCPath.dataPath
+        do {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(newName, isDirectory: true),
+                                                    withIntermediateDirectories: false)
+        } catch {
+            errorShow = true
+            errorInfo = error.localizedDescription
+            return
+        }
+
+        if !model.uiIsShared { sharedModel.appDataFolderNames.append(newName) }
+        let newContainer = LCContainer(folderName: newName, name: displayName, isShared: model.uiIsShared)
         model.uiContainers.append(newContainer)
         if model.uiSelectedContainer == nil {
             model.uiSelectedContainer = newContainer;
@@ -712,14 +706,16 @@ struct LCAppSettingsView: View {
                 errorShow = true
                 return
             }
-            let path = url.path
+            var transferredAccess = false
+            defer { if !transferredAccess { url.stopAccessingSecurityScopedResource() } }
+            guard !model.uiContainers.contains(where: { $0.folderName == url.lastPathComponent }) else {
+                throw LCPluginError("当前应用已绑定同名数据容器，请选择其他文件夹。")
+            }
             let fm = FileManager.default
-            let _ = try fm.contentsOfDirectory(atPath: path)
-
-            let v = try url.resourceValues(forKeys: [
-                .volumeIsLocalKey,
-                .volumeIsInternalKey,
-            ])
+            let v = try url.resourceValues(forKeys: [.isDirectoryKey, .isReadableKey, .volumeIsLocalKey, .volumeIsInternalKey])
+            guard v.isDirectory == true, v.isReadable == true else {
+                throw CocoaError(.fileReadNoPermission)
+            }
             if !(v.volumeIsLocal == true && v.volumeIsInternal == true) {
                 guard let doAdd = await addExternalNonLocalContainerWarningAlert.open(), doAdd else {
                     return
@@ -732,38 +728,32 @@ struct LCAppSettingsView: View {
                 return
             }
             
-            var container: LCContainer? = nil
-            if fm.fileExists(atPath: url.appendingPathComponent("LCContainerInfo.plist").path) {
-                let plistInfo = try PropertyListSerialization.propertyList(from: Data(contentsOf: url.appendingPathComponent("LCContainerInfo.plist")), format: nil)
-                if let plistInfo = plistInfo as? [String : Any] {
-                    let name = plistInfo["folderName"] as? String ?? url.lastPathComponent
-                    container = LCContainer(infoDict: ["folderName": url.lastPathComponent, "name": name, "bookmarkData":bookmark], isShared: false)
+            let metadata = url.appendingPathComponent("LCContainerInfo.plist", isDirectory: false)
+            let hasMetadata = fm.fileExists(atPath: metadata.path)
+            var name = url.lastPathComponent
+            if hasMetadata {
+                guard let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: metadata), format: nil) as? [String: Any] else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
+                name = info["name"] as? String ?? url.lastPathComponent
             }
-            if container == nil {
-                // it's an empty folder, we assign a new keychain group to it.
-                container = LCContainer(infoDict: ["folderName": url.lastPathComponent, "name": url.lastPathComponent, "bookmarkData": bookmark], isShared: false)
-                // assign keychain group
-                var keychainGroupSet : Set<Int> = Set(minimumCapacity: 3)
-                for i in 0..<SharedModel.keychainAccessGroupCount {
-                    keychainGroupSet.insert(i)
-                }
-                for container in model.uiContainers {
-                    keychainGroupSet.remove(container.keychainGroupId)
-                }
-                guard let freeKeyChainGroup = keychainGroupSet.randomElement() else {
+            let container = LCContainer(infoDict: ["folderName": url.lastPathComponent, "name": name, "bookmarkData": bookmark], isShared: false)
+            guard container.resolvedContainerURL != nil else {
+                throw LCPluginError("lc.container.externalStorageUnavailable".loc)
+            }
+            if !hasMetadata {
+                let occupied = Set(model.uiContainers.map(\.keychainGroupId))
+                let available = Set(0..<SharedModel.keychainAccessGroupCount).subtracting(occupied)
+                guard let freeKeyChainGroup = available.randomElement() else {
                     errorInfo = "lc.container.notEnoughKeychainGroup".loc
                     errorShow = true
                     return
                 }
-                
-//                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    if container!.bookmarkResolved {
-                        container!.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: freeKeyChainGroup)
-                    }
-//                }
+                container.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: freeKeyChainGroup)
             }
-            model.uiContainers.append(container!)
+            container.importedStorageURL = url
+            transferredAccess = true
+            model.uiContainers.append(container)
             appInfo.containers = model.uiContainers;
             if model.uiSelectedContainer == nil {
                 model.uiSelectedContainer = container;
@@ -794,133 +784,86 @@ struct LCAppSettingsView: View {
         }
     }
 
-    func moveToAppGroup() async {
-        for container in appInfo.containers {
-            if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
-                errorInfo = "lc.appSettings.appOpenInOtherLc %@ %@".localizeWithFormat(runningLC, runningLC)
-                errorShow = true
-                return
+    private func requireMovableApp(toShared: Bool) throws {
+        guard model.uiIsShared != toShared,
+              sharedModel.apps.contains(model) || sharedModel.hiddenApps.contains(model) else {
+            throw LCPluginError("应用已变更，请重新打开应用设置后再移动。")
+        }
+        guard !model.isAppRunning, !model.isSigningInProgress else {
+            throw LCPluginError("lc.container.inUse".loc)
+        }
+        for container in model.uiContainers {
+            if let host = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
+                throw LCPluginError("lc.appSettings.appOpenInOtherLc %@ %@".localizeWithFormat(host, host))
+            }
+            if MultitaskManager.isUsing(container: container.folderName) {
+                throw LCPluginError("lc.container.inUse".loc)
             }
         }
-        
-        guard let result = await moveToAppGroupAlert.open(), result else {
-            return
-        }
-        
-        do {
-            try LCPath.ensureAppGroupPaths()
+    }
 
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
-            for container in model.uiContainers {
-                if container.storageBookMark != nil {
-                    continue
-                }
-                
+    private func moveApp(toShared: Bool) async {
+        do {
+            try requireMovableApp(toShared: toShared)
+            let confirmation = toShared ? moveToAppGroupAlert : moveToPrivateDocAlert
+            guard await confirmation.open() == true, !Task.isCancelled else { return }
+            // Another LC can launch a container while the confirmation is visible.
+            try requireMovableApp(toShared: toShared)
+            if toShared { try LCPath.ensureAppGroupPaths() }
+
+            let bundleRoot = toShared ? LCPath.lcGroupBundlePath : LCPath.bundlePath
+            let bundle = bundleRoot.appendingPathComponent(appInfo.relativeBundlePath, isDirectory: true)
+            let sourceRoot = toShared ? LCPath.dataPath : LCPath.lcGroupDataPath
+            let targetRoot = toShared ? LCPath.lcGroupDataPath : LCPath.dataPath
+            let local = model.uiContainers.filter { $0.storageBookMark == nil && $0.resolvedContainerURL == nil }
+            var moves = try managedKeychainMoves(toShared: toShared)
+            moves.append((URL(fileURLWithPath: appInfo.bundlePath(), isDirectory: true), bundle))
+            for container in local {
                 moves.append((
-                    LCPath.dataPath.appendingPathComponent(container.folderName),
-                    LCPath.lcGroupDataPath.appendingPathComponent(container.folderName)
+                    sourceRoot.appendingPathComponent(container.folderName, isDirectory: true),
+                    targetRoot.appendingPathComponent(container.folderName, isDirectory: true)
                 ))
             }
-            if let tweakFolder = appInfo.tweakFolder, tweakFolder.count > 0 {
+            let tweakFolder = appInfo.tweakFolder
+            if let tweakFolder, !tweakFolder.isEmpty {
+                let source = toShared ? LCPath.tweakPath : LCPath.lcGroupTweakPath
+                let target = toShared ? LCPath.lcGroupTweakPath : LCPath.tweakPath
                 moves.append((
-                    LCPath.tweakPath.appendingPathComponent(tweakFolder),
-                    LCPath.lcGroupTweakPath.appendingPathComponent(tweakFolder)
+                    source.appendingPathComponent(tweakFolder, isDirectory: true),
+                    target.appendingPathComponent(tweakFolder, isDirectory: true)
                 ))
             }
-            
-            try LCUtils.moveFilesAtomicallyAfterPreflight(try managedKeychainMoves(toShared: true) + moves)
-            
-            for container in model.uiContainers {
-                if container.storageBookMark != nil {
-                    continue
+            try LCUtils.moveFilesAtomicallyAfterPreflight(moves)
+
+            appInfo.setBundlePath(bundle.path)
+            appInfo.isShared = toShared
+            model.uiIsShared = toShared
+            for container in model.uiContainers { container.isShared = toShared }
+
+            // Publish the local folder list once, after all moves have succeeded.
+            let names = local.map(\.folderName)
+            let moved = Set(names)
+            var folders = sharedModel.appDataFolderNames.filter { !moved.contains($0) }
+            if !toShared { folders.append(contentsOf: names) }
+            if folders != sharedModel.appDataFolderNames { sharedModel.appDataFolderNames = folders }
+            if let tweakFolder, !tweakFolder.isEmpty {
+                if toShared {
+                    sharedModel.tweakFolderNames.removeAll { $0 == tweakFolder }
+                } else {
+                    if !sharedModel.tweakFolderNames.contains(tweakFolder) {
+                        sharedModel.tweakFolderNames.append(tweakFolder)
+                    }
+                    model.uiTweakFolder = tweakFolder
                 }
-                sharedModel.appDataFolderNames.removeAll(where: { s in
-                    return s == container.folderName
-                })
-                container.isShared = true
             }
-            
-            if let tweakFolder = appInfo.tweakFolder, tweakFolder.count > 0 {
-                sharedModel.tweakFolderNames.removeAll(where: { s in
-                    return s == tweakFolder
-                })
-            }
-            
-            appInfo.setBundlePath(LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
-            appInfo.isShared = true
-            model.uiIsShared = true
+            // Publish the storage change to the desktop even though the model kept its identity.
+            sharedModel.registerApp(model, replacing: model)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
         }
-        
     }
-    
-    func movePrivateDoc() async {
-        for container in appInfo.containers {
-            if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {                
-                errorInfo = "lc.appSettings.appOpenInOtherLc %@ %@".localizeWithFormat(runningLC, runningLC)
-                errorShow = true
-                return
-            }
-        }
 
-        guard let result = await moveToPrivateDocAlert.open(), result else {
-            return
-        }
-        
-        do {
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
-            for container in model.uiContainers {
-                if container.storageBookMark != nil {
-                    continue
-                }
-                moves.append((
-                    LCPath.lcGroupDataPath.appendingPathComponent(container.folderName),
-                    LCPath.dataPath.appendingPathComponent(container.folderName)
-                ))
-            }
-            if let tweakFolder = appInfo.tweakFolder, tweakFolder.count > 0 {
-                moves.append((
-                    LCPath.lcGroupTweakPath.appendingPathComponent(tweakFolder),
-                    LCPath.tweakPath.appendingPathComponent(tweakFolder)
-                ))
-            }
-            
-            try LCUtils.moveFilesAtomicallyAfterPreflight(try managedKeychainMoves(toShared: false) + moves)
-            
-            for container in model.uiContainers {
-                if container.storageBookMark != nil {
-                    continue
-                }
-                sharedModel.appDataFolderNames.append(container.folderName)
-            }
-            if let tweakFolder = appInfo.tweakFolder, tweakFolder.count > 0 {
-                sharedModel.tweakFolderNames.append(tweakFolder)
-                model.uiTweakFolder = tweakFolder
-            }
-            
-            appInfo.setBundlePath(LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
-            appInfo.isShared = false
-            model.uiIsShared = false
-            for container in model.uiContainers {
-                container.isShared = false
-            }
-        } catch {
-            errorInfo = error.localizedDescription
-            errorShow = true
-        }
-        
-    }
-    
     func loadSupportedLanguages() {
         do {
             try model.loadSupportedLanguages()
