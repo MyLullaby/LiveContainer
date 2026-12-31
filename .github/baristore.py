@@ -1,4 +1,4 @@
-"""Build separate BariStore feeds for the two LC variants sharing one bundle ID."""
+"""Build the BariStore feed for the standalone LiveContainer package."""
 import hashlib
 import json
 import os
@@ -12,50 +12,48 @@ build = os.environ["BUILD_VERSION"]
 base = f"https://github.com/{repo}/releases/download/nightly"
 icon = f"https://raw.githubusercontent.com/{repo}/{sha}/screenshots/AppIcon1024.png"
 packages = Path("packages")
+ipa = packages / "LiveContainer.ipa"
+if not ipa.is_file() or ipa.stat().st_size == 0:
+    raise FileNotFoundError(f"missing generated package: {ipa}")
 
-for side in (False, True):
-    name = "LiveContainer + SideStore" if side else "LiveContainer"
-    ipa = packages / ("LiveContainer+SideStore.ipa" if side else "LiveContainer.ipa")
-    with zipfile.ZipFile(ipa) as archive:
-        info = plistlib.loads(archive.read("Payload/LiveContainer.app/Info.plist"))
-        embedded = "Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore"
-        if (embedded in archive.namelist()) != side or archive.testzip() is not None:
-            raise ValueError(f"Wrong variant or corrupt package: {ipa}")
+with zipfile.ZipFile(ipa) as archive:
+    info = plistlib.loads(archive.read("Payload/LiveContainer.app/Info.plist"))
+    if archive.testzip() is not None:
+        raise ValueError(f"corrupt package: {ipa}")
 
-    asset = packages / ("BariStore-LC-SideStore.ipa" if side else "BariStore-LC.ipa")
-    ipa.rename(asset)
-    source = {
-        "name": f"MyLullaby · {name} Nightly",
-        "identifier": "io.github.mylullaby.lc" + (".sidestore" if side else ""),
+asset = packages / "BariStore-LC.ipa"
+ipa.rename(asset)
+base_version = {
+    "version": f"{info['CFBundleShortVersionString']}.{build}",
+    "date": os.environ["BUILD_DATE"],
+    "downloadURL": f"{base}/{asset.name}?build={build}",
+    "size": asset.stat().st_size,
+    "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
+    "minOSVersion": info["MinimumOSVersion"],
+    "localizedDescription": f"main · {sha[:7]}",
+}
+source = {
+    "name": "MyLullaby · LiveContainer Nightly",
+    "identifier": "io.github.mylullaby.lc",
+    "iconURL": icon,
+    "website": f"https://github.com/{repo}",
+    "apps": [{
+        "name": "LiveContainer",
+        "bundleIdentifier": info["CFBundleIdentifier"],
+        "developerName": "MyLullaby",
+        "localizedDescription": "LiveContainer · MyLullaby main",
         "iconURL": icon,
-        "website": f"https://github.com/{repo}",
-        "apps": [{
-            "name": name,
-            "bundleIdentifier": info["CFBundleIdentifier"],
-            "developerName": "MyLullaby",
-            "localizedDescription": f"{name} · MyLullaby main",
-            "iconURL": icon,
-            "versions": [{
-                "version": f"{info['CFBundleShortVersionString']}.{build}",
-                "date": os.environ["BUILD_DATE"],
-                "downloadURL": f"{base}/{asset.name}?build={build}",
-                "size": asset.stat().st_size,
-                "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
-                "minOSVersion": info["MinimumOSVersion"],
-                "localizedDescription": f"main · {sha[:7]}",
-            }],
-        }]
-    }
-    if not side:
-        base_version = source["apps"][0]["versions"][0]
-        for clone in ("LiveContainer2", "LiveContainer3"):
-            source["apps"].append({
-                "name": clone,
-                "bundleIdentifier": f"com.kdt.{clone}",
-                "developerName": "MyLullaby",
-                "iconURL": icon,
-                "baristore": {"key": f"com.kdt.{clone}|LiveContainer.ipa", "copy": clone},
-                "versions": [dict(base_version, baristore={"copy": clone})],
-            })
-    feed = packages / ("apps_sidestore.json" if side else "apps.json")
-    feed.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n")
+        "versions": [base_version],
+    }],
+}
+for clone in ("LiveContainer2", "LiveContainer3"):
+    source["apps"].append({
+        "name": clone,
+        "bundleIdentifier": f"com.kdt.{clone}",
+        "developerName": "MyLullaby",
+        "iconURL": icon,
+        "baristore": {"key": f"com.kdt.{clone}|LiveContainer.ipa", "copy": clone},
+        "versions": [dict(base_version, baristore={"copy": clone})],
+    })
+
+(packages / "apps.json").write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n")

@@ -46,5 +46,5 @@ jobs:
             echo "A newer commit is on main. Skipping this build."
             exit 0
           fi
-          gh release upload nightly packages/BariStore-*.ipa --clobber
-          gh release upload nightly packages/apps.json packages/apps_sidestore.json --clobber
+          gh release upload nightly packages/BariStore-LC.ipa --clobber
+          gh release upload nightly packages/apps.json --clobber
