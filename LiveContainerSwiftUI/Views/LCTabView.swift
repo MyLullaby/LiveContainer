@@ -27,51 +27,8 @@ struct LCTabView: View {
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
     var body: some View {
-        Group {
-            if springBoardMode {
-                LCAppListView()
-                    .onChange(of: sharedModel.selectedTab) { newTab in
-                        if newTab == "sources" || newTab == "settings" || newTab == "tweaks" {
-                            springBoardModalTab = newTab
-                        } else if newTab == "apps" {
-                            springBoardModalTab = nil
-                        }
-                    }
-                    .sheet(item: $springBoardModalTab, onDismiss: {
-                        if sharedModel.selectedTab != "apps" {
-                            sharedModel.selectedTab = "apps"
-                        }
-                    }) { tab in
-                        Group {
-                            switch tab {
-                            case "sources":
-                                LCSourcesView()
-                            case "tweaks":
-                                LCTweaksView()
-                            case "settings":
-                                LCSettingsView()
-                            case "apps":
-                                EmptyView()
-                            default:
-                                EmptyView()
-                            }
-                        }
-                        .environmentObject(sharedModel)
-                        .environmentObject(downloadHelper)
-                    }
-            } else {
-                TabView(selection: $sharedModel.selectedTab) {
-                    ForEach(sharedModel.visibleTabs) { tab in
-                        tabContent(tab)
-                            .tabItem {
-                                Label(tab.title, systemImage: tab.systemImage)
-                            }
-                            .badge(sharedModel.tabBadges[tab.id].map { Text(verbatim: $0) })
-                            .tag(tab.id)
-                    }
-                }
-            }
-        }
+        tabRoot
+
         .onChange(of: springBoardMode) { isSB in
             if isSB {
                 springBoardModalTab = nil
@@ -164,6 +121,62 @@ struct LCTabView: View {
                 }
             @unknown default:
                 break
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tabRoot: some View {
+        Group {
+            if springBoardMode {
+                LCAppListView()
+                    .onChange(of: sharedModel.selectedTab) { newTab in
+                        if newTab == "sources" || newTab == "settings" || newTab == "tweaks" {
+                            springBoardModalTab = newTab
+                        } else if newTab == "apps" {
+                            springBoardModalTab = nil
+                        }
+                    }
+                    .sheet(isPresented: Binding(
+                        get: { springBoardModalTab != nil },
+                        set: { presented in
+                            if !presented { springBoardModalTab = nil }
+                        }
+                    ), onDismiss: {
+                        if sharedModel.selectedTab != "apps" {
+                            sharedModel.selectedTab = "apps"
+                        }
+                    }) {
+                        if let tab = springBoardModalTab {
+                            Group {
+                                switch tab {
+                            case "sources":
+                                LCSourcesView()
+                            case "tweaks":
+                                LCTweaksView()
+                            case "settings":
+                                LCSettingsView()
+                            case "apps":
+                                EmptyView()
+                                default:
+                                    EmptyView()
+                                }
+                            }
+                            .environmentObject(sharedModel)
+                            .environmentObject(downloadHelper)
+                        }
+                    }
+            } else {
+                TabView(selection: $sharedModel.selectedTab) {
+                    ForEach(sharedModel.visibleTabs) { tab in
+                        tabContent(tab)
+                            .tabItem {
+                                Label(tab.title, systemImage: tab.systemImage)
+                            }
+                            .badge(sharedModel.tabBadges[tab.id].map { Text(verbatim: $0) })
+                            .tag(tab.id)
+                    }
+                }
             }
         }
     }

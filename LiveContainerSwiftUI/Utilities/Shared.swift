@@ -66,6 +66,7 @@ class SharedModel: ObservableObject {
     }
 
     @Published var appRequest: AppRequest?
+    @Published var deepLink: URL?
     @Published var settingsDeepLink: URL?
     
     @Published var isHiddenAppUnlocked = false

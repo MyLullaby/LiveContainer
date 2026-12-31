@@ -306,7 +306,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == "apps", let link else { return }
+            guard sharedModel.selectedTab == "apps" else { return }
+            guard let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }

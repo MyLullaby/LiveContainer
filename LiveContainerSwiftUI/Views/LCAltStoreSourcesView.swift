@@ -662,7 +662,7 @@ struct LCSourcesView: View {
             }
         }
         .onChange(of: sharedModel.selectedTab) { tab in
-            if tab == .sources {
+            if tab == "sources" {
                 viewModel.loadSourcesIfNeeded()
             }
         }

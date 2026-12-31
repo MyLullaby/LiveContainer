@@ -11,7 +11,7 @@ import UIKit
 
 @objc(LCContainer)
 @objcMembers
-public class LCContainer : NSObject, ObservableObject, Hashable {
+public class LCContainer : NSObject, ObservableObject {
     @Published dynamic var folderName : String
     @Published dynamic var name : String
     @Published dynamic var isShared : Bool
@@ -283,13 +283,6 @@ public class LCContainer : NSObject, ObservableObject, Hashable {
         applyInfoDict(infoDict, persistMigration: migrateIDFV)
     }
     
-    static func == (lhs: LCContainer, rhs: LCContainer) -> Bool {
-        return lhs === rhs
-    }
-    
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(ObjectIdentifier(self))
-    }
 }
 
 extension LCAppInfo {

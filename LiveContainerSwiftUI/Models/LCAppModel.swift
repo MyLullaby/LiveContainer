@@ -2,8 +2,7 @@ import Foundation
 import Combine
 
 @MainActor
-@objc(LCAppModelDelegate)
-protocol LCAppModelDelegate: AnyObject {
+protocol LCAppModelDelegate {
     func closeNavigationView()
     func jitLaunch(appName: String, classicMode: UInt) async
     func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async
@@ -13,7 +12,7 @@ protocol LCAppModelDelegate: AnyObject {
 
 @objc(LCAppModel)
 @objcMembers
-public class LCAppModel: NSObject, ObservableObject, Hashable {
+public class LCAppModel: NSObject, ObservableObject {
     enum PluginUpdatePhase: Equatable {
         case preparing, signing, applying
     }
@@ -200,9 +199,9 @@ public class LCAppModel: NSObject, ObservableObject, Hashable {
     
     @Published dynamic var supportedLanguages : [String]?
     
-    weak var delegate : LCAppModelDelegate?
+    @nonobjc var delegate : LCAppModelDelegate?
     
-    @objc
+    @nonobjc
     init(appInfo : LCAppInfo, delegate: LCAppModelDelegate? = nil) {
         self.appInfo = appInfo
         self.delegate = delegate
@@ -250,14 +249,6 @@ public class LCAppModel: NSObject, ObservableObject, Hashable {
                 break
             }
         }
-    }
-    
-    static func == (lhs: LCAppModel, rhs: LCAppModel) -> Bool {
-        return lhs === rhs
-    }
-    
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(ObjectIdentifier(self))
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
@@ -608,6 +599,7 @@ public class LCAppModel: NSObject, ObservableObject, Hashable {
         }
     }
 
+    @MainActor
     func setLocked(newLockState: Bool) async {
         // if locked state in appinfo already match with the new state, we just the change
         if appInfo.isLocked == newLockState {
@@ -637,16 +629,23 @@ public class LCAppModel: NSObject, ObservableObject, Hashable {
         }
     }
     
-    func toggleHidden() async {
-        delegate?.closeNavigationView()
-        if appInfo.isHidden {
-            appInfo.isHidden = false
-            uiIsHidden = false
+    @MainActor
+    func setHidden(_ hidden: Bool) async {
+        guard appInfo.isHidden != hidden else { return }
+        if hidden {
+            await setLocked(newLockState: true)
         } else {
-            appInfo.isHidden = true
-            uiIsHidden = true
+            guard (try? await LCUtils.authenticateUser()) == true else { return }
         }
+        delegate?.closeNavigationView()
+        appInfo.isHidden = hidden
+        uiIsHidden = hidden
         DataManager.shared.model.updateVisibility(of: self)
+    }
+
+    @MainActor
+    func toggleHidden() async {
+        await setHidden(!appInfo.isHidden)
     }
     
     func loadSupportedLanguages() throws {

@@ -180,53 +180,7 @@ struct LCAppSettingsView: View {
                     Text("lc.appSettings.launchWithJit".loc)
                 }
                 .disabled(model.uiIs32bit)
-                if #available(iOS 26.0, *), model.uiIsJITNeeded, !model.uiIs32bit {
-                    HStack {
-                        Text("lc.appSettings.jit26.script".loc)
-                        Spacer()
-                        if let base64String = model.jitLaunchScriptJs, !base64String.isEmpty {
-                            // Show a generic name since we're not storing the filename
-                            Text("lc.appSettings.jit26.scriptLoaded".loc)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundColor(.primary)
-
-                            Button(action: {
-                                model.jitLaunchScriptJs = nil
-                            }) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.gray)
-                            }
-                            .buttonStyle(BorderlessButtonStyle())
-                        } else {
-                            Text("No file selected")
-                                .foregroundColor(.gray)
-                        }
-                        Button(action: {
-                            // This will trigger the file picker
-                            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
-                            picker.allowsMultipleSelection = false
-                            documentPickerCoordinator.onDocumentPicked = { url in
-                                do {
-                                    let data = try Data(contentsOf: url)
-                                    // Store the Base64-encoded string of the file content
-                                    model.jitLaunchScriptJs = data.base64EncodedString()
-                                } catch {
-                                    errorInfo = "Failed to read file: \(error.localizedDescription)"
-                                    errorShow = true
-                                }
-                            }
-                            picker.delegate = documentPickerCoordinator
-
-                            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                               let rootViewController = windowScene.windows.first?.rootViewController {
-                                rootViewController.present(picker, animated: true)
-                            }
-                        }) {
-                            Text("lc.common.select".loc)
-                        }
-                    }
-                }
+                jitScriptPickerRow()
                 if model.uiIs32bit {
                     Picker(selection: $model.uiSelected32BitEmulator) {
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
@@ -239,32 +193,15 @@ struct LCAppSettingsView: View {
                 }
             } footer: {
                     if #available(iOS 26.0, *), model.uiIsJITNeeded {
-                        Text("lc.appSettings.launchWithJitDesc".loc + "\n" + "lc.appSettings.jit26.scriptDesc".loc)
-
+                        let launchDescription: String = "lc.appSettings.launchWithJitDesc".loc
+                        let scriptDescription: String = "lc.appSettings.jit26.scriptDesc".loc
+                        Text(verbatim: launchDescription + "\n" + scriptDescription)
                     } else {
                         Text("lc.appSettings.launchWithJitDesc".loc)
                     }
             }
 
-            Section {
-                Toggle("lc.appSettings.lockApp".loc, isOn: Binding(
-                    get: { model.uiIsLocked },
-                    set: { value in Task { await model.setLocked(newLockState: value) } }
-                ))
-
-                if model.uiIsLocked {
-                    Toggle("lc.appSettings.hideApp".loc, isOn: Binding(
-                        get: { model.uiIsHidden },
-                        set: { value in Task { await model.setHidden(value) } }
-                    ))
-                    .transition(.opacity.combined(with: .slide))
-                }
-            } footer: {
-                if model.uiIsLocked {
-                    Text("lc.appSettings.hideAppDesc".loc)
-                        .transition(.opacity.combined(with: .slide))
-                }
-            }
+            lockSettingsSection()
             
             if #available(iOS 16.0, *) {
                 Section {
@@ -644,6 +581,77 @@ struct LCAppSettingsView: View {
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
+        }
+    }
+
+    @ViewBuilder
+    private func jitScriptPickerRow() -> some View {
+        if #available(iOS 26.0, *), model.uiIsJITNeeded, !model.uiIs32bit {
+            HStack {
+                Text("lc.appSettings.jit26.script".loc)
+                Spacer()
+                if let base64String = model.jitLaunchScriptJs, !base64String.isEmpty {
+                    Text("lc.appSettings.jit26.scriptLoaded".loc)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundColor(.primary)
+
+                    Button(action: {
+                        model.jitLaunchScriptJs = nil
+                    }) {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.gray)
+                    }
+                    .buttonStyle(BorderlessButtonStyle())
+                } else {
+                    Text(verbatim: "No file selected")
+                        .foregroundColor(.gray)
+                }
+                Button(action: {
+                    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
+                    picker.allowsMultipleSelection = false
+                    documentPickerCoordinator.onDocumentPicked = { url in
+                        do {
+                            let data = try Data(contentsOf: url)
+                            model.jitLaunchScriptJs = data.base64EncodedString()
+                        } catch {
+                            errorInfo = "Failed to read file: \(error.localizedDescription)"
+                            errorShow = true
+                        }
+                    }
+                    picker.delegate = documentPickerCoordinator
+
+                    if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                       let rootViewController = windowScene.windows.first?.rootViewController {
+                        rootViewController.present(picker, animated: true)
+                    }
+                }) {
+                    Text("lc.common.select".loc)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lockSettingsSection() -> some View {
+        Section {
+            Toggle("lc.appSettings.lockApp".loc, isOn: Binding(
+                get: { model.uiIsLocked },
+                set: { value in Task { await model.setLocked(newLockState: value) } }
+            ))
+
+            if model.uiIsLocked {
+                Toggle("lc.appSettings.hideApp".loc, isOn: Binding(
+                    get: { model.uiIsHidden },
+                    set: { value in Task { await model.setHidden(value) } }
+                ))
+                .transition(.opacity.combined(with: .slide))
+            }
+        } footer: {
+            if model.uiIsLocked {
+                Text("lc.appSettings.hideAppDesc".loc)
+                    .transition(.opacity.combined(with: .slide))
+            }
         }
     }
 
