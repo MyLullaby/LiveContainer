@@ -21,7 +21,6 @@ jobs:
     concurrency: baristore-nightly
     env:
       BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
-      BUILD_VERSION: ${{ github.event.workflow_run.run_number }}.${{ github.event.workflow_run.run_attempt }}
       BUILD_DATE: ${{ github.event.workflow_run.updated_at }}
     steps:
       - uses: actions/checkout@v6
@@ -35,9 +34,9 @@ jobs:
           pattern: 'LiveContainer*.ipa'
           merge-multiple: true
           path: packages
-      - name: Validate both packages and generate sources
+      - name: Validate the standalone IPA and generate the BariStore feed
         run: python3 .github/baristore.py
-      - name: Publish packages before their indexes
+      - name: Publish the IPA before its index
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

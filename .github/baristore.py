@@ -4,11 +4,17 @@ import json
 import os
 import plistlib
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 repo = os.environ["GITHUB_REPOSITORY"]
 sha = os.environ["BUILD_SHA"]
-build = os.environ["BUILD_VERSION"]
+# BariStore compares version components numerically. Use the same UTC suffix for local and CI builds.
+build_date = datetime.fromisoformat(os.environ["BUILD_DATE"].replace("Z", "+00:00"))
+if build_date.tzinfo is None:
+    raise ValueError("BUILD_DATE must include a time zone")
+build_date = build_date.astimezone(timezone.utc)
+build = build_date.strftime("%Y%m%d%H%M%S")
 base = f"https://github.com/{repo}/releases/download/nightly"
 icon = f"https://raw.githubusercontent.com/{repo}/{sha}/screenshots/AppIcon1024.png"
 packages = Path("packages")
@@ -25,7 +31,7 @@ asset = packages / "BariStore-LC.ipa"
 ipa.rename(asset)
 base_version = {
     "version": f"{info['CFBundleShortVersionString']}.{build}",
-    "date": os.environ["BUILD_DATE"],
+    "date": build_date.isoformat().replace("+00:00", "Z"),
     "downloadURL": f"{base}/{asset.name}?build={build}",
     "size": asset.stat().st_size,
     "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
