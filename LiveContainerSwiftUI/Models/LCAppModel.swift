@@ -601,51 +601,78 @@ public class LCAppModel: NSObject, ObservableObject {
 
     @MainActor
     func setLocked(newLockState: Bool) async {
-        // if locked state in appinfo already match with the new state, we just the change
+        let bundle = appInfo.bundleIdentifier() ?? "unknown"
+        LCDebugLog.record("lock request bundle=\(bundle) requested=\(newLockState) app=\(appInfo.isLocked) ui=\(uiIsLocked) hidden=\(appInfo.isHidden)", category: "AppVisibility")
+
+        // Keep the published UI state synchronized even when the persisted state already matches.
         if appInfo.isLocked == newLockState {
+            uiIsLocked = newLockState
+            LCDebugLog.record("lock unchanged bundle=\(bundle) locked=\(appInfo.isLocked) ui=\(uiIsLocked)", category: "AppVisibility")
             return
         }
         
         if newLockState {
             appInfo.isLocked = true
+            uiIsLocked = true
         } else {
             // authenticate before cancelling locked state
             do {
                 let result = try await LCUtils.authenticateUser()
                 if !result {
                     uiIsLocked = true
+                    LCDebugLog.record("lock rejected bundle=\(bundle) reason=authentication-failed locked=\(appInfo.isLocked) ui=\(uiIsLocked)", category: "AppVisibility")
                     return
                 }
             } catch {
                 uiIsLocked = true
+                LCDebugLog.record("lock rejected bundle=\(bundle) reason=authentication-error locked=\(appInfo.isLocked) ui=\(uiIsLocked)", category: "AppVisibility")
                 return
             }
             
             // auth pass, we need to cancel app's lock and hidden state
             appInfo.isLocked = false
+            uiIsLocked = false
             if appInfo.isHidden {
-                await toggleHidden()
+                applyVisibility(hidden: false)
             }
         }
+
+        LCDebugLog.record("lock applied bundle=\(bundle) locked=\(appInfo.isLocked) ui=\(uiIsLocked) hidden=\(appInfo.isHidden)", category: "AppVisibility")
     }
     
     @MainActor
     func setHidden(_ hidden: Bool) async {
-        guard appInfo.isHidden != hidden else { return }
+        let bundle = appInfo.bundleIdentifier() ?? "unknown"
+        LCDebugLog.record("hidden request bundle=\(bundle) requested=\(hidden) app=\(appInfo.isHidden) ui=\(uiIsHidden) locked=\(appInfo.isLocked)", category: "AppVisibility")
+
+        guard appInfo.isHidden != hidden else {
+            uiIsHidden = hidden
+            LCDebugLog.record("hidden unchanged bundle=\(bundle) hidden=\(appInfo.isHidden) ui=\(uiIsHidden)", category: "AppVisibility")
+            return
+        }
         if hidden {
             await setLocked(newLockState: true)
         } else {
-            guard (try? await LCUtils.authenticateUser()) == true else { return }
+            guard (try? await LCUtils.authenticateUser()) == true else {
+                LCDebugLog.record("hidden rejected bundle=\(bundle) reason=authentication-failed hidden=\(appInfo.isHidden) ui=\(uiIsHidden)", category: "AppVisibility")
+                return
+            }
         }
-        delegate?.closeNavigationView()
-        appInfo.isHidden = hidden
-        uiIsHidden = hidden
-        DataManager.shared.model.updateVisibility(of: self)
+        applyVisibility(hidden: hidden)
+        LCDebugLog.record("hidden applied bundle=\(bundle) hidden=\(appInfo.isHidden) ui=\(uiIsHidden) locked=\(appInfo.isLocked)", category: "AppVisibility")
     }
 
     @MainActor
     func toggleHidden() async {
         await setHidden(!appInfo.isHidden)
+    }
+
+    @MainActor
+    private func applyVisibility(hidden: Bool) {
+        delegate?.closeNavigationView()
+        appInfo.isHidden = hidden
+        uiIsHidden = hidden
+        DataManager.shared.model.updateVisibility(of: self)
     }
     
     func loadSupportedLanguages() throws {
