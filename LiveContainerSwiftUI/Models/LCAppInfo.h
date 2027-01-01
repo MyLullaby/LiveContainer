@@ -35,6 +35,7 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property bool dontInjectTweakLoader;
 @property LCOrientationLock orientationLock;
 @property bool preferMinimalWindowControls;
+@property bool fullscreenBackGesture;
 @property bool locationPermissionRequested;
 @property bool locationPermissionDenied;
 @property MultitaskSpecified multitaskSpecified;

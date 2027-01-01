@@ -118,6 +118,11 @@ public class LCAppModel: NSObject, ObservableObject {
             appInfo.preferMinimalWindowControls = uiPreferMinimalWindowControls
         }
     }
+    @Published dynamic var uiFullscreenBackGesture: Bool {
+        didSet {
+            appInfo.fullscreenBackGesture = uiFullscreenBackGesture
+        }
+    }
     @Published dynamic var uiLocationPermissionDenied : Bool {
         didSet {
             appInfo.locationPermissionDenied = uiLocationPermissionDenied
@@ -225,6 +230,7 @@ public class LCAppModel: NSObject, ObservableObject {
         self.uiDoSymlinkInbox = appInfo.doSymlinkInbox
         self.uiOrientationLock = appInfo.orientationLock
         self.uiPreferMinimalWindowControls = appInfo.preferMinimalWindowControls
+        self.uiFullscreenBackGesture = appInfo.fullscreenBackGesture
         self.uiLocationPermissionDenied = appInfo.locationPermissionDenied
         self.uiIsMultitaskModeSpecificed = appInfo.multitaskSpecified
         self.uiUseLCBundleId = appInfo.doUseLCBundleId
@@ -696,6 +702,7 @@ public class LCAppModel: NSObject, ObservableObject {
 
         toAppInfo.orientationLock = fromApp.appInfo.orientationLock
         toAppInfo.preferMinimalWindowControls = fromApp.appInfo.preferMinimalWindowControls
+        toAppInfo.fullscreenBackGesture = fromApp.appInfo.fullscreenBackGesture
         toAppInfo.locationPermissionRequested = fromApp.appInfo.locationPermissionRequested
         toAppInfo.locationPermissionDenied = fromApp.appInfo.locationPermissionDenied
         toAppInfo.dontInjectTweakLoader = fromApp.appInfo.dontInjectTweakLoader

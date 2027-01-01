@@ -7091,6 +7091,52 @@
         }
       }
     },
+    "lc.appSettings.fullscreenBackGesture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full-Screen Swipe Back"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏右滑返回"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全螢幕右滑返回"
+          }
+        }
+      }
+    },
+    "lc.appSettings.fullscreenBackGestureDesc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swipe right from anywhere in standard navigation pages to go back, avoiding iPad window edge resizing. Off by default. Restart this app to apply changes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在标准导航页面的任意位置向右滑动即可返回，避免在 iPad 窗口模式下误触边缘缩放。默认关闭，重启此应用后生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在標準導覽頁面的任意位置向右滑動即可返回，避免在 iPad 視窗模式下誤觸邊緣縮放。預設關閉，重新啟動此 App 後生效。"
+          }
+        }
+      }
+    },
     "lc.appSettings.fixes" : {
       "extractionState" : "manual",
       "localizations" : {

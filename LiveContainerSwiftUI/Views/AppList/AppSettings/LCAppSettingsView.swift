@@ -284,6 +284,14 @@ struct LCAppSettingsView: View {
                         }
                     }
                 }
+                Toggle(isOn: $model.uiFullscreenBackGesture) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("lc.appSettings.fullscreenBackGesture".loc)
+                        Text("lc.appSettings.fullscreenBackGestureDesc".loc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: $model.uiUseLCBundleId) {
                     Text("lc.appSettings.useLCBundleId".loc)
                 }

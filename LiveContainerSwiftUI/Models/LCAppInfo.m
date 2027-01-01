@@ -959,6 +959,15 @@ static BOOL LCCaptureOriginalCodeSignatureMetadata(NSString *bundlePath,
     [self save];
 }
 
+- (bool)fullscreenBackGesture {
+    return [_info[@"LCFullscreenBackGesture"] boolValue];
+}
+
+- (void)setFullscreenBackGesture:(bool)enabled {
+    _info[@"LCFullscreenBackGesture"] = @(enabled);
+    [self save];
+}
+
 - (bool)locationPermissionRequested {
     return [NSFileManager.defaultManager fileExistsAtPath:[_bundlePath stringByAppendingPathComponent:@"LCLocationAsked"]] || self.locationPermissionDenied;
 }

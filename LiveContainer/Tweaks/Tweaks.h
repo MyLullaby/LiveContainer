@@ -12,6 +12,7 @@ void NUDGuestHooksInit(void);
 void LCBackgroundTasksGuestHooksInit(void);
 void LCOrientationLockHooksInit(void);
 void LCWindowingControlHooksInit(void);
+void LCFullscreenBackGestureHooksInit(void);
 void LCLocationGateHooksInit(void);
 void LCDocumentPickerHooksInit(void);
 void LCReturnToLibraryHooksInit(void);
