@@ -40,10 +40,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [[ "$current" != "$BUILD_SHA" ]]; then
-            echo "A newer commit is on main. Skipping this build."
-            exit 0
+          set -euo pipefail
+          check_main() {
+            current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [[ "$current" != "$BUILD_SHA" ]]; then
+              echo "A newer commit is on main. Skipping this build."
+              exit 0
+            fi
+          }
+          check_main
+          url=$(jq -er '.apps[0].versions[0].downloadURL' packages/apps.json)
+          digest=$(jq -er '.apps[0].versions[0].sha256' packages/apps.json)
+          asset=${url##*/}
+
+          # A rerun can reuse an existing IPA, but must never replace it.
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/nightly" --jq .id)
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" |
+            jq -r --arg name "$asset" '.[] | select(.name == $name) | .id')
+          if [[ -z "$existing" ]]; then
+            gh release upload nightly "packages/$asset"
           fi
-          gh release upload nightly packages/BariStore-LC.ipa --clobber
+
+          # Verify the same public download that BariStore will receive.
+          curl -fsSL --max-time 180 --output "$RUNNER_TEMP/$asset" "$url"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check -
+          check_main
           gh release upload nightly packages/apps.json --clobber

@@ -27,14 +27,20 @@ with zipfile.ZipFile(ipa) as archive:
     if archive.testzip() is not None:
         raise ValueError(f"corrupt package: {ipa}")
 
-asset = packages / "BariStore-LC.ipa"
+# Cached feeds must keep pointing at the original bytes after later releases.
+hasher = hashlib.sha256()
+with ipa.open("rb") as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        hasher.update(chunk)
+digest = hasher.hexdigest()
+asset = packages / f"BariStore-LC-{digest}.ipa"
 ipa.rename(asset)
 base_version = {
     "version": f"{info['CFBundleShortVersionString']}.{build}",
     "date": build_date.isoformat().replace("+00:00", "Z"),
-    "downloadURL": f"{base}/{asset.name}?build={build}",
+    "downloadURL": f"{base}/{asset.name}",
     "size": asset.stat().st_size,
-    "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
+    "sha256": digest,
     "minOSVersion": info["MinimumOSVersion"],
     "localizedDescription": f"main · {sha[:7]}",
 }
