@@ -11,6 +11,7 @@
 #import "utils.h"
 #import <CommonCrypto/CommonDigest.h>
 #import "../../litehook/src/litehook.h"
+#import "LCGlobalRebind.h"
 #import "LCSharedUtils.h"
 #import "LCMachOUtils.h"
 #import "LCManagedKeychain.h"
@@ -62,7 +63,10 @@ NSString* accessGroup = nil;
 NSString* containerId = nil;
 
 static NSURL *managedKeychainDirectory;
-static NSString *managedKeychainBundleRoot;
+static char sManagedKeychainRootRaw[PATH_MAX];
+static size_t sManagedKeychainRootRawLen;
+static char sManagedKeychainRootResolved[PATH_MAX];
+static size_t sManagedKeychainRootResolvedLen;
 static LCKeychainMigration *managedKeychainMigration;
 static LCKeychainContext *managedKeychainContext;
 
@@ -145,7 +149,13 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
                                                       NSURL *legacyExtensionStore) {
     NSBundle *activeBundle = activeBundlePath.length ? [NSBundle bundleWithPath:activeBundlePath] : nil;
     NSBundle *appBundle = appBundlePath.length ? [NSBundle bundleWithPath:appBundlePath] : nil;
-    NSDictionary *meta = LCReadBundleMetaPlist(activeBundle, isExtension);
+    NSDictionary *meta = nil;
+    if (!isExtension && [activeBundlePath isEqualToString:NSBundle.mainBundle.bundlePath] &&
+        [NSUserDefaults.guestAppInfo isKindOfClass:NSDictionary.class]) {
+        meta = NSUserDefaults.guestAppInfo;
+    } else {
+        meta = LCReadBundleMetaPlist(activeBundle, isExtension);
+    }
     NSString *bundleID = activeBundle.bundleIdentifier;
     if (!isExtension && [meta[@"doUseLCBundleId"] boolValue] &&
         [meta[@"LCOrignalBundleIdentifier"] isKindOfClass:NSString.class] &&
@@ -248,19 +258,62 @@ static LCKeychainContext *LCBuildGuestKeychainContext(NSString *appBundlePath,
 
 #pragma mark - Guest Image Filter & Managed Hook Trampolines
 
-// The 12 registrations revisit the same images on this thread. Keep only path
-// decisions for this registration pass, never image addresses across unloads.
-static __thread __unsafe_unretained NSMutableDictionary<NSString *, NSNumber *> *registrationPaths;
+static const char *LCStripPrivatePrefix(const char *path) {
+    if (!path) return "";
+    if (strncmp(path, "/private/", 9) == 0) {
+        return path + 8;
+    }
+    return path;
+}
 
-static bool LCManagedKeychainGuestImage(const mach_header_u *header) {
-    Dl_info info = {};
-    if (!dladdr(header, &info) || !info.dli_fname) return false;
-    NSString *path = @(info.dli_fname);
-    NSNumber *cached = registrationPaths[path];
-    if (cached) return cached.boolValue;
-    BOOL belongsToGuest = [path.stringByResolvingSymlinksInPath hasPrefix:managedKeychainBundleRoot];
-    if (registrationPaths) registrationPaths[path] = @(belongsToGuest);
-    return belongsToGuest;
+static void LCStoreNormalizedRoot(NSString *bundlePath, char *dst, size_t dstSize, size_t *outLen) {
+    dst[0] = '\0';
+    *outLen = 0;
+    if (!bundlePath.length) return;
+    const char *raw = LCStripPrivatePrefix(bundlePath.fileSystemRepresentation);
+    if (!raw || raw[0] == '\0') return;
+    size_t len = strlcpy(dst, raw, dstSize);
+    if (len >= dstSize) {
+        dst[0] = '\0';
+        return;
+    }
+    while (len > 1 && dst[len - 1] == '/') {
+        dst[--len] = '\0';
+    }
+    if (len + 1 < dstSize) {
+        dst[len++] = '/';
+        dst[len] = '\0';
+        *outLen = len;
+    } else {
+        dst[0] = '\0';
+    }
+}
+
+static bool LCMatchesGuestRoot(const char *normPath, const char *root, size_t rootLen) {
+    return rootLen > 0 && strncmp(normPath, root, rootLen) == 0;
+}
+
+static bool LCManagedKeychainGuestImage(const mach_header_u *header, const char *imagePath) {
+    const char *path = imagePath;
+    if (!path || path[0] == '\0') {
+        Dl_info info = {};
+        if (!dladdr(header, &info) || !info.dli_fname) return false;
+        path = info.dli_fname;
+    }
+    const char *normPath = LCStripPrivatePrefix(path);
+    if (LCMatchesGuestRoot(normPath, sManagedKeychainRootResolved, sManagedKeychainRootResolvedLen) ||
+        LCMatchesGuestRoot(normPath, sManagedKeychainRootRaw, sManagedKeychainRootRawLen)) {
+        return true;
+    }
+    if (strncmp(normPath, "/System/", 8) == 0 ||
+        strncmp(normPath, "/usr/", 5) == 0 ||
+        strncmp(normPath, "/Developer/", 11) == 0) {
+        return false;
+    }
+    char resolvedBuf[PATH_MAX];
+    const char *resolved = realpath(path, resolvedBuf);
+    if (!resolved) return false;
+    return LCMatchesGuestRoot(LCStripPrivatePrefix(resolved), sManagedKeychainRootResolved, sManagedKeychainRootResolvedLen);
 }
 
 static OSStatus LCManagedAdd(CFDictionaryRef input, CFTypeRef *result) {
@@ -336,7 +389,8 @@ static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
         LCKeychainLogMessage(@"init", @"none", errSecParam, @"invalid-guest-path");
         return NO;
     }
-    managedKeychainBundleRoot = [appBundlePath.stringByResolvingSymlinksInPath stringByAppendingString:@"/"];
+    LCStoreNormalizedRoot(appBundlePath, sManagedKeychainRootRaw, sizeof(sManagedKeychainRootRaw), &sManagedKeychainRootRawLen);
+    LCStoreNormalizedRoot(appBundlePath.stringByResolvingSymlinksInPath, sManagedKeychainRootResolved, sizeof(sManagedKeychainRootResolved), &sManagedKeychainRootResolvedLen);
     managedKeychainDirectory = store;
     managedKeychainMigration = [LCKeychainMigration new];
     if (!isExtension) {
@@ -348,26 +402,30 @@ static BOOL LCManagedKeychainHooksInstallInternal(NSString *appBundlePath,
     LCInstallLAContextCredentialHook();
 
     // Only redirect imports from the guest bundle (including PlugIns & Frameworks), not LC or OS frameworks.
-    __attribute__((objc_precise_lifetime)) NSMutableDictionary *paths = [NSMutableDictionary new];
-    registrationPaths = paths;
-    uint32_t before = gRebindCount;
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, LCManagedAdd, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemCopyMatching, LCManagedCopy, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemUpdate, LCManagedUpdate, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemDelete, LCManagedDelete, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateRandomKey, LCManagedRandomKey, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateWithData, LCManagedCreateKeyWithData, LCManagedKeychainGuestImage);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyGeneratePair, LCManagedKeyPair, LCManagedKeychainGuestImage);
+    const struct { void *replacee; void *replacement; } hooks[] = {
+        { (void *)SecItemAdd, (void *)LCManagedAdd },
+        { (void *)SecItemCopyMatching, (void *)LCManagedCopy },
+        { (void *)SecItemUpdate, (void *)LCManagedUpdate },
+        { (void *)SecItemDelete, (void *)LCManagedDelete },
+        { (void *)SecKeyCreateRandomKey, (void *)LCManagedRandomKey },
+        { (void *)SecKeyCreateWithData, (void *)LCManagedCreateKeyWithData },
+        { (void *)SecKeyGeneratePair, (void *)LCManagedKeyPair },
+        { (void *)SecKeyCopyAttributes, (void *)LCManagedHookSecKeyCopyAttributes },
+        { (void *)SecKeyCopyExternalRepresentation, (void *)LCManagedHookSecKeyCopyExternalRepresentation },
+        { (void *)SecKeyCreateSignature, (void *)LCManagedHookSecKeyCreateSignature },
+        { (void *)SecKeyCreateDecryptedData, (void *)LCManagedHookSecKeyCreateDecryptedData },
+        { (void *)SecKeyCopyKeyExchangeResult, (void *)LCManagedHookSecKeyCopyKeyExchangeResult },
+    };
 #pragma clang diagnostic pop
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyAttributes, LCManagedHookSecKeyCopyAttributes, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyExternalRepresentation, LCManagedHookSecKeyCopyExternalRepresentation, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateSignature, LCManagedHookSecKeyCreateSignature, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCreateDecryptedData, LCManagedHookSecKeyCreateDecryptedData, LCManagedKeychainGuestImage);
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecKeyCopyKeyExchangeResult, LCManagedHookSecKeyCopyKeyExchangeResult, LCManagedKeychainGuestImage);
-    registrationPaths = nil;
-    if (gRebindCount - before != 12) {
+    uint32_t installed = 0;
+    for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        if (LCGlobalRebindAdd(hooks[i].replacee, hooks[i].replacement, LCManagedKeychainGuestImage)) {
+            installed++;
+        }
+    }
+    if (installed != sizeof(hooks) / sizeof(hooks[0])) {
         LCKeychainLogMessage(@"init", @"none", errSecNotAvailable, @"hook-registration-failed");
         return NO;
     }

@@ -5,6 +5,8 @@
 #import "utils.h"
 #import "Tweaks.h"
 #include <math.h>
+#include <os/lock.h>
+#include <sys/stat.h>
 
 // shortcut: Keep one callback target for 15 minutes; track requests separately if concurrent login flows are needed.
 static NSDictionary *returnTarget;
@@ -36,9 +38,39 @@ static NSArray *LCSchemes(NSDictionary *info) {
     return schemes;
 }
 
+static NSSet<NSString *> *LCOwnGuestSchemes(void) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static NSString *cachedBundlePath;
+    static NSDictionary *cachedInfo;
+    static NSSet<NSString *> *cachedSchemes;
+
+    NSBundle *mainBundle = NSBundle.mainBundle;
+    NSString *bundlePath = mainBundle.bundlePath;
+    NSDictionary *info = mainBundle.infoDictionary;
+
+    os_unfair_lock_lock(&lock);
+    if (cachedSchemes &&
+        cachedInfo == info &&
+        (cachedBundlePath == bundlePath || [cachedBundlePath isEqualToString:bundlePath])) {
+        NSSet<NSString *> *result = cachedSchemes;
+        os_unfair_lock_unlock(&lock);
+        return result;
+    }
+    os_unfair_lock_unlock(&lock);
+
+    NSSet<NSString *> *schemes = [NSSet setWithArray:LCSchemes(info)];
+
+    os_unfair_lock_lock(&lock);
+    cachedBundlePath = [bundlePath copy];
+    cachedInfo = info;
+    cachedSchemes = schemes;
+    os_unfair_lock_unlock(&lock);
+    return schemes;
+}
+
 static BOOL LCOwnsGuestURL(NSURL *url) {
     NSString *scheme = url.scheme.lowercaseString;
-    return LCIsGuestScheme(scheme) && [LCSchemes(NSBundle.mainBundle.infoDictionary) containsObject:scheme];
+    return LCIsGuestScheme(scheme) && [LCOwnGuestSchemes() containsObject:scheme];
 }
 
 static NSArray<NSString *> *LCGuestRoots(void) {
@@ -64,9 +96,263 @@ static NSArray<NSString *> *LCGuestRoots(void) {
     return resolved.array;
 }
 
-static NSArray<NSString *> *LCSharedGuestRoots(void) {
-    NSString *root = [LCSharedUtils.appGroupPath.path stringByAppendingPathComponent:@"LiveContainer/Applications"].stringByResolvingSymlinksInPath;
-    return root ? @[root] : @[];
+typedef struct {
+    BOOL exists;
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    struct timespec mtime;
+    struct timespec ctime;
+} LCFileStatSignature;
+
+static LCFileStatSignature LCStatSignatureForPath(NSString *path) {
+    LCFileStatSignature sig = {};
+    const char *cpath = path.fileSystemRepresentation;
+    if (!cpath || cpath[0] == '\0') return sig;
+    struct stat st;
+    if (stat(cpath, &st) != 0) return sig;
+    sig.exists = YES;
+    sig.dev = st.st_dev;
+    sig.ino = st.st_ino;
+    sig.size = st.st_size;
+    sig.mtime = st.st_mtimespec;
+    sig.ctime = st.st_ctimespec;
+    return sig;
+}
+
+static BOOL LCFileStatSignatureEqual(LCFileStatSignature a, LCFileStatSignature b) {
+    if (a.exists != b.exists) return NO;
+    if (!a.exists) return YES;
+    return a.dev == b.dev &&
+           a.ino == b.ino &&
+           a.size == b.size &&
+           a.mtime.tv_sec == b.mtime.tv_sec &&
+           a.mtime.tv_nsec == b.mtime.tv_nsec &&
+           a.ctime.tv_sec == b.ctime.tv_sec &&
+           a.ctime.tv_nsec == b.ctime.tv_nsec;
+}
+
+@interface LCSharedGuestAppEntry : NSObject
+@property (nonatomic, copy) NSString *bundleName;
+@property (nonatomic, copy) NSString *bundlePath;
+@property (nonatomic, copy) NSString *infoPath;
+@property (nonatomic, copy) NSString *appInfoPath;
+@property (nonatomic) LCFileStatSignature infoStat;
+@property (nonatomic) LCFileStatSignature appInfoStat;
+@property (nonatomic, copy) NSSet<NSString *> *schemes;
+@property (nonatomic) BOOL hasAppInfo;
+@property (nonatomic, copy) NSArray<NSString *> *containers;
+@end
+
+@implementation LCSharedGuestAppEntry
+@end
+
+static id LCSharedGuestIndexLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    return lock;
+}
+
+static NSString *sCachedRawAppGroupPath;
+static NSString *sCachedSharedRoot;
+static LCFileStatSignature sCachedRootStat;
+static NSArray<LCSharedGuestAppEntry *> *sOrderedSharedEntries;
+static NSDictionary<NSString *, LCSharedGuestAppEntry *> *sSharedEntriesByBundle;
+static NSDictionary<NSString *, NSArray<LCSharedGuestAppEntry *> *> *sSharedEntriesByScheme;
+
+static NSSet<NSString *> *LCReadSchemesAtPath(NSString *infoPath, LCFileStatSignature statSig) {
+    if (!statSig.exists) return [NSSet set];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
+    return [info isKindOfClass:NSDictionary.class] ? [NSSet setWithArray:LCSchemes(info)] : [NSSet set];
+}
+
+static void LCReadContainersAtPath(NSString *appInfoPath, LCFileStatSignature statSig, BOOL *outHasAppInfo, NSArray<NSString *> **outContainers) {
+    if (!statSig.exists) {
+        *outHasAppInfo = NO;
+        *outContainers = @[];
+        return;
+    }
+    NSDictionary *settings = [NSDictionary dictionaryWithContentsOfFile:appInfoPath];
+    if (![settings isKindOfClass:NSDictionary.class]) {
+        *outHasAppInfo = NO;
+        *outContainers = @[];
+        return;
+    }
+    NSMutableArray<NSString *> *containers = [NSMutableArray new];
+    id defaultContainer = settings[@"LCDataUUID"];
+    if ([defaultContainer isKindOfClass:NSString.class]) {
+        [containers addObject:defaultContainer];
+    }
+    id listedContainers = settings[@"LCContainers"];
+    if ([listedContainers isKindOfClass:NSArray.class]) {
+        for (id entry in listedContainers) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            id folder = entry[@"folderName"];
+            if ([folder isKindOfClass:NSString.class] && ![containers containsObject:folder]) {
+                [containers addObject:folder];
+            }
+        }
+    }
+    *outHasAppInfo = YES;
+    *outContainers = [containers copy];
+}
+
+static void LCRebuildSharedSchemeIndexLocked(void) {
+    NSMutableDictionary<NSString *, NSMutableArray<LCSharedGuestAppEntry *> *> *byScheme = [NSMutableDictionary new];
+    for (LCSharedGuestAppEntry *entry in sOrderedSharedEntries) {
+        for (NSString *scheme in entry.schemes) {
+            NSMutableArray<LCSharedGuestAppEntry *> *bucket = byScheme[scheme];
+            if (!bucket) {
+                bucket = [NSMutableArray new];
+                byScheme[scheme] = bucket;
+            }
+            [bucket addObject:entry];
+        }
+    }
+    NSMutableDictionary<NSString *, NSArray<LCSharedGuestAppEntry *> *> *frozen = [NSMutableDictionary dictionaryWithCapacity:byScheme.count];
+    [byScheme enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSMutableArray<LCSharedGuestAppEntry *> *value, BOOL *stop) {
+        frozen[key] = [value copy];
+    }];
+    sSharedEntriesByScheme = [frozen copy];
+}
+
+static LCSharedGuestAppEntry *LCBuildOrReuseSharedEntry(NSString *bundleName,
+                                                        NSString *sharedRoot,
+                                                        LCSharedGuestAppEntry *existing,
+                                                        LCFileStatSignature infoStat,
+                                                        LCFileStatSignature appInfoStat,
+                                                        BOOL *outSchemesChanged) {
+    BOOL infoMatches = existing && LCFileStatSignatureEqual(existing.infoStat, infoStat);
+    BOOL appInfoMatches = existing && LCFileStatSignatureEqual(existing.appInfoStat, appInfoStat);
+    if (infoMatches && appInfoMatches) {
+        return existing;
+    }
+    LCSharedGuestAppEntry *updated = [LCSharedGuestAppEntry new];
+    updated.bundleName = bundleName;
+    if (existing) {
+        updated.bundlePath = existing.bundlePath;
+        updated.infoPath = existing.infoPath;
+        updated.appInfoPath = existing.appInfoPath;
+    } else {
+        NSString *bundlePath = [sharedRoot stringByAppendingPathComponent:bundleName];
+        updated.bundlePath = bundlePath;
+        updated.infoPath = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
+        updated.appInfoPath = [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
+    }
+    updated.infoStat = infoStat;
+    updated.appInfoStat = appInfoStat;
+    if (infoMatches) {
+        updated.schemes = existing.schemes;
+    } else {
+        updated.schemes = LCReadSchemesAtPath(updated.infoPath, infoStat);
+        if (outSchemesChanged) *outSchemesChanged = YES;
+    }
+    if (appInfoMatches) {
+        updated.hasAppInfo = existing.hasAppInfo;
+        updated.containers = existing.containers;
+    } else {
+        BOOL hasAppInfo = NO;
+        NSArray<NSString *> *containers = @[];
+        LCReadContainersAtPath(updated.appInfoPath, appInfoStat, &hasAppInfo, &containers);
+        updated.hasAppInfo = hasAppInfo;
+        updated.containers = containers;
+    }
+    return updated;
+}
+
+static NSArray<NSDictionary *> *LCCandidatesForGuestScheme(NSString *scheme) {
+    if (!scheme.length) return @[];
+    NSString *rawGroupPath = LCSharedUtils.appGroupPath.path;
+    if (!rawGroupPath.length) return @[];
+
+    @synchronized (LCSharedGuestIndexLock()) {
+        if (!sCachedSharedRoot || ![sCachedRawAppGroupPath isEqualToString:rawGroupPath]) {
+            sCachedRawAppGroupPath = [rawGroupPath copy];
+            sCachedSharedRoot = [rawGroupPath stringByAppendingPathComponent:@"LiveContainer/Applications"].stringByResolvingSymlinksInPath;
+            sCachedRootStat = (LCFileStatSignature){};
+            sOrderedSharedEntries = nil;
+            sSharedEntriesByBundle = nil;
+            sSharedEntriesByScheme = nil;
+        }
+        NSString *sharedRoot = sCachedSharedRoot;
+        if (!sharedRoot.length) return @[];
+
+        LCFileStatSignature currentRootStat = LCStatSignatureForPath(sharedRoot);
+        if (!currentRootStat.exists) {
+            sCachedRootStat = currentRootStat;
+            sOrderedSharedEntries = @[];
+            sSharedEntriesByBundle = @{};
+            sSharedEntriesByScheme = @{};
+            return @[];
+        }
+
+        if (!sOrderedSharedEntries || !LCFileStatSignatureEqual(currentRootStat, sCachedRootStat)) {
+            NSArray<NSString *> *names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:sharedRoot error:nil] sortedArrayUsingSelector:@selector(compare:)];
+            NSMutableArray<LCSharedGuestAppEntry *> *ordered = [NSMutableArray arrayWithCapacity:names.count];
+            NSMutableDictionary<NSString *, LCSharedGuestAppEntry *> *byBundle = [NSMutableDictionary dictionaryWithCapacity:names.count];
+            for (NSString *name in names) {
+                LCSharedGuestAppEntry *existing = sSharedEntriesByBundle[name];
+                NSString *infoPath = existing ? existing.infoPath : [[sharedRoot stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"Info.plist"];
+                NSString *appInfoPath = existing ? existing.appInfoPath : [[sharedRoot stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"LCAppInfo.plist"];
+                LCFileStatSignature infoStat = LCStatSignatureForPath(infoPath);
+                LCFileStatSignature appInfoStat = LCStatSignatureForPath(appInfoPath);
+                LCSharedGuestAppEntry *entry = LCBuildOrReuseSharedEntry(name, sharedRoot, existing, infoStat, appInfoStat, NULL);
+                [ordered addObject:entry];
+                byBundle[name] = entry;
+            }
+            sCachedRootStat = currentRootStat;
+            sOrderedSharedEntries = [ordered copy];
+            sSharedEntriesByBundle = [byBundle copy];
+            LCRebuildSharedSchemeIndexLocked();
+        } else {
+            NSArray<LCSharedGuestAppEntry *> *matched = sSharedEntriesByScheme[scheme];
+            if (!matched.count) return @[];
+
+            NSMutableArray<LCSharedGuestAppEntry *> *mutableOrdered = nil;
+            NSMutableDictionary<NSString *, LCSharedGuestAppEntry *> *mutableByBundle = nil;
+            for (LCSharedGuestAppEntry *entry in matched) {
+                LCFileStatSignature infoStat = LCStatSignatureForPath(entry.infoPath);
+                LCFileStatSignature appInfoStat = LCStatSignatureForPath(entry.appInfoPath);
+                LCSharedGuestAppEntry *refreshed = LCBuildOrReuseSharedEntry(entry.bundleName, sharedRoot, entry, infoStat, appInfoStat, NULL);
+                if (refreshed != entry) {
+                    if (!mutableOrdered) mutableOrdered = [sOrderedSharedEntries mutableCopy];
+                    if (!mutableByBundle) mutableByBundle = [sSharedEntriesByBundle mutableCopy];
+                    NSUInteger idx = [mutableOrdered indexOfObjectIdenticalTo:entry];
+                    if (idx != NSNotFound) mutableOrdered[idx] = refreshed;
+                    mutableByBundle[refreshed.bundleName] = refreshed;
+                }
+            }
+            if (mutableOrdered) {
+                sOrderedSharedEntries = [mutableOrdered copy];
+                sSharedEntriesByBundle = [mutableByBundle copy];
+                LCRebuildSharedSchemeIndexLocked();
+            }
+        }
+
+        NSArray<LCSharedGuestAppEntry *> *matched = sSharedEntriesByScheme[scheme];
+        if (!matched.count) return @[];
+        NSMutableArray<NSDictionary *> *snapshot = [NSMutableArray arrayWithCapacity:matched.count];
+        for (LCSharedGuestAppEntry *entry in matched) {
+            [snapshot addObject:@{
+                @"bundle": entry.bundleName,
+                @"hasAppInfo": @(entry.hasAppInfo),
+                @"containers": entry.containers ?: @[]
+            }];
+        }
+        return [snapshot copy];
+    }
+}
+
+static BOOL LCHasSharedTargetForURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!LCIsGuestScheme(scheme)) return NO;
+    for (NSDictionary *entry in LCCandidatesForGuestScheme(scheme)) {
+        if ([entry[@"hasAppInfo"] boolValue]) return YES;
+    }
+    return NO;
 }
 
 static NSDictionary *LCTargetForURL(NSURL *url) {
@@ -74,31 +360,20 @@ static NSDictionary *LCTargetForURL(NSURL *url) {
     if (!LCIsGuestScheme(scheme)) return nil;
     BOOL returning = returnTarget && -returnDate.timeIntervalSinceNow < 900 && [returnTarget[@"schemes"] containsObject:scheme];
     NSDictionary *firstTarget, *runningTarget;
-    for (NSString *root in LCSharedGuestRoots()) {
-        for (NSString *name in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
-            NSString *path = [root stringByAppendingPathComponent:name];
-            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
-            if (![LCSchemes(info) containsObject:scheme]) continue;
-            NSDictionary *settings = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"LCAppInfo.plist"]];
-            if (!settings) continue;
-            NSString *container = settings[@"LCDataUUID"];
-            NSMutableArray *containers = [NSMutableArray new];
-            if (container) [containers addObject:container];
-            for (NSDictionary *entry in settings[@"LCContainers"]) {
-                NSString *folder = entry[@"folderName"];
-                if (folder && ![containers containsObject:folder]) [containers addObject:folder];
+    for (NSDictionary *entry in LCCandidatesForGuestScheme(scheme)) {
+        if (![entry[@"hasAppInfo"] boolValue]) continue;
+        NSString *name = entry[@"bundle"];
+        NSArray<NSString *> *containers = entry[@"containers"];
+        for (NSString *folder in containers) {
+            NSDictionary *target = @{@"bundle": name, @"container": folder};
+            // Replies still return to the specific container that initiated the request.
+            if (returning && [returnTarget[@"bundle"] isEqualToString:name] && [returnTarget[@"container"] isEqualToString:folder]) {
+                LCDebugLog(@"GuestURL", @"resolve scheme=%@ result=callback bundle=%@ container=%@", scheme, name, folder);
+                return target;
             }
-            for (NSString *folder in containers) {
-                NSDictionary *target = @{@"bundle": name, @"container": folder};
-                // Replies still return to the specific container that initiated the request.
-                if (returning && [returnTarget[@"bundle"] isEqualToString:name] && [returnTarget[@"container"] isEqualToString:folder]) {
-                    LCDebugLog(@"GuestURL", @"resolve scheme=%@ result=callback bundle=%@ container=%@", scheme, name, folder);
-                    return target;
-                }
-                if (!runningTarget && [LCSharedUtils getContainerUsingLCSchemeWithFolderName:folder]) runningTarget = target;
-            }
-            if (!firstTarget) firstTarget = @{@"bundle": name, @"container": containers.firstObject ?: @""};
+            if (!runningTarget && [LCSharedUtils getContainerUsingLCSchemeWithFolderName:folder]) runningTarget = target;
         }
+        if (!firstTarget) firstTarget = @{@"bundle": name, @"container": containers.firstObject ?: @""};
     }
     NSDictionary *target = runningTarget ?: firstTarget;
     LCDebugLog(@"GuestURL", @"resolve scheme=%@ result=%@ bundle=%@ container=%@", scheme, runningTarget ? @"running" : target ? @"installed" : @"not-installed", target[@"bundle"] ?: @"none", target[@"container"] ?: @"none");
@@ -120,7 +395,7 @@ static void LCRouteError(NSString *message) {
 
 @implementation LCGuestURLRouter
 + (BOOL)canRouteURL:(NSURL *)url {
-    return !NSUserDefaults.isSideStore && (LCOwnsGuestURL(url) || LCTargetForURL(url) != nil);
+    return !NSUserDefaults.isSideStore && (LCOwnsGuestURL(url) || LCHasSharedTargetForURL(url));
 }
 
 + (NSDictionary *)requestForURL:(NSURL *)url {
@@ -261,7 +536,7 @@ static NSURL *LCDecodeGuestURL(NSURL *url, NSString **source) {
     NSURL *original = [NSURL URLWithString:request[@"url"]];
     if (![request[@"bundle-name"] isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent] ||
         (request[@"container-folder-name"] && ![request[@"container-folder-name"] isEqualToString:@(getenv("HOME")).lastPathComponent]) ||
-        ![LCSchemes(NSBundle.mainBundle.infoDictionary) containsObject:original.scheme.lowercaseString]) return nil;
+        ![LCOwnGuestSchemes() containsObject:original.scheme.lowercaseString]) return nil;
     NSString *fromContainer = request[@"source-container"];
     NSString *fromBundle = request[@"source-bundle"];
     NSBundle *sourceBundle;
@@ -416,7 +691,7 @@ static NSDictionary *LCGuestContextRequest(UIOpenURLContext *context) {
 - (BOOL)lc_guest_canOpenURL:(NSURL *)url {
     BOOL routed = [LCGuestURLRouter canRouteURL:url];
     BOOL result = routed || [self lc_guest_canOpenURL:url];
-    if (LCIsGuestScheme(url.scheme)) LCDebugLog(@"GuestURL", @"canOpenURL scheme=%@ guest=%d result=%d", url.scheme.lowercaseString, routed, result);
+    if (LCIsGuestScheme(url.scheme)) LCLaunchLog(@"GuestURL", @"canOpenURL scheme=%@ guest=%d result=%d", url.scheme.lowercaseString, routed, result);
     return result;
 }
 - (void)lc_guest_openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL))completion {

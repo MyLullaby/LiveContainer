@@ -3,6 +3,7 @@
 @import UniformTypeIdentifiers;
 #import <objc/runtime.h>
 #import <fcntl.h>
+#import <sys/stat.h>
 #import <unistd.h>
 #import "Tweaks.h"
 #import "LCDebugLog.h"
@@ -1393,9 +1394,12 @@ void LCICloudStorageHooksInit(NSString *guestBundleId, NSDictionary *guestAppInf
         g_isExternalBacking = NO;
     }
 
-    NSError *dirError = nil;
-    if (![NSFileManager.defaultManager createDirectoryAtURL:rootURL withIntermediateDirectories:YES attributes:nil error:&dirError]) {
-        LCDebugLog(@"iCloud", @"failed to create root dir %@: %@", rootURL.path, dirError.localizedDescription);
+    struct stat rootStat;
+    if (stat(rootURL.fileSystemRepresentation, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) {
+        NSError *dirError = nil;
+        if (![NSFileManager.defaultManager createDirectoryAtURL:rootURL withIntermediateDirectories:YES attributes:nil error:&dirError]) {
+            LCDebugLog(@"iCloud", @"failed to create root dir %@: %@", rootURL.path, dirError.localizedDescription);
+        }
     }
 
     g_ubiquityBaseRootURL = rootURL;

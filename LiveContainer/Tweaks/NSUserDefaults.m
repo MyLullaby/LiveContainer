@@ -133,7 +133,7 @@ void NUDGuestHooksInit(void) {
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         if (hostIdentifier.length && [center respondsToSelector:@selector(setBundleIdentifier:)]) {
             center.bundleIdentifier = hostIdentifier;
-            LCDebugLog(@"Notification", @"using host identity %@", hostIdentifier);
+            LCLaunchLog(@"Notification", @"using host identity %@", hostIdentifier);
         }
     }
 
@@ -312,12 +312,35 @@ bool isAppleIdentifier(NSString* identifier) {
 @end
 
 
+static void LCLogNotificationAuthorization(UNAuthorizationOptions options, BOOL granted, NSError *error) {
+    static NSMutableSet<NSString *> *seenKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        seenKeys = [NSMutableSet set];
+    });
+    NSString *key = [NSString stringWithFormat:@"%lu|%d|%@|%ld",
+                     (unsigned long)options,
+                     granted,
+                     error.domain ?: @"",
+                     (long)error.code];
+    BOOL shouldLog = NO;
+    @synchronized (seenKeys) {
+        if (seenKeys.count < 64 && ![seenKeys containsObject:key]) {
+            [seenKeys addObject:key];
+            shouldLog = YES;
+        }
+    }
+    if (shouldLog) {
+        LCLaunchLog(@"Notification", @"authorization options=%lu systemGranted=%d error=%@; reporting authorized to guest",
+                    (unsigned long)options, granted, error);
+    }
+}
+
 @implementation UNUserNotificationCenter (hook)
 
 - (void)hook_requestAuthorizationWithOptions:(UNAuthorizationOptions)options completionHandler:(void (^)(BOOL granted, NSError *error))completionHandler {
     [self hook_requestAuthorizationWithOptions:options completionHandler:^(BOOL granted, NSError *error) {
-        LCDebugLog(@"Notification", @"authorization options=%lu systemGranted=%d error=%@; reporting authorized to guest",
-                   (unsigned long)options, granted, error);
+        LCLogNotificationAuthorization(options, granted, error);
         if (completionHandler) {
             completionHandler(YES, nil);
         }

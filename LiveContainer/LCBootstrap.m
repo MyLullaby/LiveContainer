@@ -1,6 +1,7 @@
 #import "FoundationPrivate.h"
 #import "LCMachOUtils.h"
 #import "LCSharedUtils.h"
+#import "Tweaks/LCGlobalRebind.h"
 #import "Tweaks/LCGuestLaunchMetrics.h"
 #import "Tweaks/LCGuestURLRouter.h"
 #import "Tweaks/LCDebugLog.h"
@@ -18,7 +19,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <stdlib.h>
-#include "../litehook/src/litehook.h"
+#import "../litehook/src/litehook.h"
 #import "Tweaks/Tweaks.h"
 #import "Tweaks/DeviceSpoofing.h"
 #include <mach-o/ldsyms.h>
@@ -300,7 +301,9 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     NSString *legacyExtKeychainPath = request[@"legacyExtensionKeychainPath"];
     NSURL *legacyExtKeychainURL = legacyExtKeychainPath.isAbsolutePath ? [NSURL fileURLWithPath:legacyExtKeychainPath isDirectory:YES] : nil;
     // Share the parent app's managed keychain store with entitlements-driven AccessGroup isolation/sharing.
+    LCGlobalRebindBeginBatch();
     if (!LCManagedKeychainHooksInitForExtension(appPath, bundlePath, homePath, keychainURL, legacyExtKeychainURL)) {
+        LCGlobalRebindCommitBatch();
         return @"Unable to install LC keychain hooks for the guest extension.";
     }
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
@@ -329,6 +332,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
         if (checkJITEnabled()) init_bypassDyldLibValidation();
     }
     DyldHooksInit(false, true, 0);
+    LCGlobalRebindCommitBatch();
     appMainImageIndex = _dyld_image_count();
     __block void *handle = NULL;
     void (^load)(void) = ^{
@@ -660,6 +664,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     
     NSTimeInterval servicesStart = detailedTiming ? NSProcessInfo.processInfo.systemUptime : 0;
+    LCGlobalRebindBeginBatch();
     // hook NSUserDefault before running libraries' initializers
     LCLaunchLog(@"Launch", @"begin build=%@ iOS=%@ liveProcess=%d shared=%d sideStore=%d hideLC=%d tweakLoaderDisabled=%d", lcMainBundle.infoDictionary[@"LCVersionInfo"], NSProcessInfo.processInfo.operatingSystemVersionString, isLiveProcess, isSharedBundle, isSideStore, [guestAppInfo[@"hideLiveContainer"] ?: @YES boolValue], [guestAppInfo[@"dontLoadTweakLoader"] ?: @YES boolValue]);
     NUDGuestHooksInit();
@@ -686,7 +691,10 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         // Two external bookmarks can have the same folder name and legacy access group.
         if (bookmarkURL && ![[NSUUID alloc] initWithUUIDString:alias]) alias = nil;
         NSTimeInterval keychainStart = timingEnabled ? NSProcessInfo.processInfo.systemUptime : 0;
-        if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) return @"Unable to install LC keychain hooks.";
+        if (!LCManagedKeychainHooksInit(bundlePath, newHomePath, store, alias)) {
+            LCGlobalRebindCommitBatch();
+            return @"Unable to install LC keychain hooks.";
+        }
         if (timingEnabled) keychainDuration = NSProcessInfo.processInfo.systemUptime - keychainStart;
         NSFMGuestHooksInit(isLiveProcess ? @(getenv("LP_HOME_PATH")) : docPath.stringByDeletingLastPathComponent, newHomePath);
         {
@@ -753,7 +761,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSURLSCGuestHooksInit();
     }
     // ignore setting handler from guest app
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
+    LCGlobalRebindAdd((void *)NSSetUncaughtExceptionHandler, (void *)hook_do_nothing, NULL);
     
     BOOL hookDlopen = !isSideStore && !isSharedBundle && LCSharedUtils.certificatePassword && isLiveProcess;
     BOOL hideLiveContainer = !isSideStore && [guestAppInfo[@"hideLiveContainer"] ?: @YES boolValue];
@@ -762,6 +770,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (hideLiveContainer) {
         LCStealthHideInit();
     }
+    LCGlobalRebindCommitBatch();
     
     if(!isSideStore && [guestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
         NSString* idForVendorStr = guestContainerInfo[@"spoofedIdentifierForVendor"];

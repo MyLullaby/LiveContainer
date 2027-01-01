@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "../../litehook/src/litehook.h"
+#import "LCGlobalRebind.h"
 #import "../LCMachOUtils.h"
 #import "../LCSharedUtils.h"
 #import "../utils.h"
@@ -309,44 +310,39 @@ static void lcStealthImageAdded(const struct mach_header *header, intptr_t slide
     if (!header) {
         return;
     }
-    Dl_info dlInfo;
-    const char *path = NULL;
-    if (dladdr(header, &dlInfo) && dlInfo.dli_fname) {
-        path = dlInfo.dli_fname;
-    } else {
-        path = lcFindImageNameForHeader(header);
+    static __thread uint32_t tlsHint = 0;
+    const char *path = LCGlobalRebindFindImageNameWithHint(header, NULL, &tlsHint);
+    if (!path) {
+        Dl_info dlInfo = {};
+        if (dladdr(header, &dlInfo) && dlInfo.dli_fname) {
+            path = dlInfo.dli_fname;
+        } else {
+            path = lcFindImageNameForHeader(header);
+        }
     }
     if (LCStealthIsHiddenPath(path)) {
         lcRegisterSegmentsForHeader(header, slide);
     }
 }
 
-static __thread __unsafe_unretained NSMutableDictionary<NSValue *, NSNumber *> *sStealthRegistrationCache = nil;
-
-static bool lcStealthIsGuestImage(const mach_header_u *header) {
+static bool lcStealthIsGuestImage(const mach_header_u *header, const char *imagePath) {
     if (!header) {
         return false;
     }
-    NSValue *cacheKey = nil;
-    if (sStealthRegistrationCache) {
-        cacheKey = [NSValue valueWithPointer:header];
-        NSNumber *cached = sStealthRegistrationCache[cacheKey];
-        if (cached) {
-            return cached.boolValue;
+    const char *path = imagePath;
+    if (!path || path[0] == '\0') {
+        static __thread uint32_t tlsHint = 0;
+        path = LCGlobalRebindFindImageNameWithHint((const struct mach_header *)header, NULL, &tlsHint);
+    }
+    if (!path || path[0] == '\0') {
+        Dl_info dlInfo = {};
+        if (dladdr(header, &dlInfo) && dlInfo.dli_fname) {
+            path = dlInfo.dli_fname;
+        } else {
+            path = lcFindImageNameForHeader((const struct mach_header *)header);
         }
     }
-    Dl_info dlInfo = {};
-    const char *path = NULL;
-    if (dladdr(header, &dlInfo) && dlInfo.dli_fname) {
-        path = dlInfo.dli_fname;
-    } else {
-        path = lcFindImageNameForHeader((const struct mach_header *)header);
-    }
-    bool isGuest = (path && path[0] != '\0' && lcIsGuestPath(path) && !LCStealthIsHiddenPath(path));
-    if (sStealthRegistrationCache && cacheKey) {
-        sStealthRegistrationCache[cacheKey] = @(isGuest);
-    }
-    return isGuest;
+    return (path && path[0] != '\0' && lcIsGuestPath(path) && !LCStealthIsHiddenPath(path));
 }
 
 bool LCStealthIsInternalAddress(const void *addr) {
@@ -1193,22 +1189,22 @@ static void LCInstallSecTaskHooks(void) {
     void *symValue = lcResolveSystemSymbol(security, "SecTaskCopyValueForEntitlement");
     if (symValue) {
         orig_SecTaskCopyValueForEntitlement = (CFTypeRef (*)(void *, CFStringRef, CFErrorRef *))symValue;
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symValue, hook_SecTaskCopyValueForEntitlement, lcStealthIsGuestImage);
+        LCGlobalRebindAdd(symValue, (void *)hook_SecTaskCopyValueForEntitlement, lcStealthIsGuestImage);
     }
     void *symValues = lcResolveSystemSymbol(security, "SecTaskCopyValuesForEntitlements");
     if (symValues) {
         orig_SecTaskCopyValuesForEntitlements = (CFDictionaryRef (*)(void *, CFArrayRef, CFErrorRef *))symValues;
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symValues, hook_SecTaskCopyValuesForEntitlements, lcStealthIsGuestImage);
+        LCGlobalRebindAdd(symValues, (void *)hook_SecTaskCopyValuesForEntitlements, lcStealthIsGuestImage);
     }
     void *symTeam = lcResolveSystemSymbol(security, "SecTaskCopyTeamIdentifier");
     if (symTeam) {
         orig_SecTaskCopyTeamIdentifier = (CFStringRef (*)(void *, CFErrorRef *))symTeam;
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symTeam, hook_SecTaskCopyTeamIdentifier, lcStealthIsGuestImage);
+        LCGlobalRebindAdd(symTeam, (void *)hook_SecTaskCopyTeamIdentifier, lcStealthIsGuestImage);
     }
     void *symSigning = lcResolveSystemSymbol(security, "SecTaskCopySigningIdentifier");
     if (symSigning) {
         orig_SecTaskCopySigningIdentifier = (CFStringRef (*)(void *, CFErrorRef *))symSigning;
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, symSigning, hook_SecTaskCopySigningIdentifier, lcStealthIsGuestImage);
+        LCGlobalRebindAdd(symSigning, (void *)hook_SecTaskCopySigningIdentifier, lcStealthIsGuestImage);
     }
 }
 
@@ -1244,49 +1240,46 @@ void LCStealthHideInit(void) {
         orig_open = (int (*)(const char *, int, ...))lcResolveSystemSymbol(libSystem, "open");
 
         if (orig_objc_copyImageNames) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_objc_copyImageNames, hook_objc_copyImageNames, nil);
+            LCGlobalRebindAdd((void *)orig_objc_copyImageNames, (void *)hook_objc_copyImageNames, NULL);
         }
         if (orig_class_getImageName) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_class_getImageName, hook_class_getImageName, nil);
+            LCGlobalRebindAdd((void *)orig_class_getImageName, (void *)hook_class_getImageName, NULL);
         }
         if (orig_objc_copyClassNamesForImage) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_objc_copyClassNamesForImage, hook_objc_copyClassNamesForImage, nil);
+            LCGlobalRebindAdd((void *)orig_objc_copyClassNamesForImage, (void *)hook_objc_copyClassNamesForImage, NULL);
         }
         if (orig_proc_regionfilename) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_regionfilename, hook_proc_regionfilename, nil);
+            LCGlobalRebindAdd((void *)orig_proc_regionfilename, (void *)hook_proc_regionfilename, NULL);
         }
         if (orig_proc_pidinfo) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_pidinfo, hook_proc_pidinfo, nil);
+            LCGlobalRebindAdd((void *)orig_proc_pidinfo, (void *)hook_proc_pidinfo, NULL);
         }
         if (orig_proc_pidpath) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_proc_pidpath, hook_proc_pidpath, nil);
+            LCGlobalRebindAdd((void *)orig_proc_pidpath, (void *)hook_proc_pidpath, NULL);
         }
 
-        __attribute__((objc_precise_lifetime)) NSMutableDictionary<NSValue *, NSNumber *> *regCache = [NSMutableDictionary new];
-        sStealthRegistrationCache = regCache;
         LCInstallSecTaskHooks();
         if (orig_csops) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_csops, hook_csops, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_csops, (void *)hook_csops, lcStealthIsGuestImage);
         }
         if (orig_csops_audittoken) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_csops_audittoken, hook_csops_audittoken, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_csops_audittoken, (void *)hook_csops_audittoken, lcStealthIsGuestImage);
         }
         if (orig_stat) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_stat, hook_stat, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_stat, (void *)hook_stat, lcStealthIsGuestImage);
         }
         if (orig_lstat) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_lstat, hook_lstat, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_lstat, (void *)hook_lstat, lcStealthIsGuestImage);
         }
         if (orig_access) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_access, hook_access, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_access, (void *)hook_access, lcStealthIsGuestImage);
         }
         if (orig_fopen) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_fopen, hook_fopen, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_fopen, (void *)hook_fopen, lcStealthIsGuestImage);
         }
         if (orig_open) {
-            litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)orig_open, hook_open, lcStealthIsGuestImage);
+            LCGlobalRebindAdd((void *)orig_open, (void *)hook_open, lcStealthIsGuestImage);
         }
-        sStealthRegistrationCache = nil;
 
         Class bundleMeta = object_getClass(NSBundle.class);
         swizzle(bundleMeta, @selector(allBundles), @selector(lc_stealth_allBundles));

@@ -1,5 +1,6 @@
 #import "../utils.h"
 #import "../../litehook/src/litehook.h"
+#import "LCGlobalRebind.h"
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +73,7 @@ void EnvironmentGuestHooksInit(bool hideLiveContainer) {
     }
     originalGetenv = (char *(*)(const char *))symGetenv;
     if (originalGetenv) {
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, (void *)originalGetenv, hookGetenv, nil);
+        LCGlobalRebindAdd((void *)originalGetenv, (void *)hookGetenv, NULL);
     }
     // shortcut: API queries only; migrate host state before hiding direct environ access.
     Method method = class_getInstanceMethod(NSProcessInfo.class, @selector(environment));

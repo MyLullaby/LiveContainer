@@ -13,6 +13,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import "../../litehook/src/litehook.h"
+#import "LCGlobalRebind.h"
 #import "../utils.h"
 #import "LCDebugLog.h"
 
@@ -249,7 +250,7 @@ void LCLocationGateHooksInit(void) {
     void *networkInfo = dlsym(RTLD_DEFAULT, "CNCopyCurrentNetworkInfo");
     if (networkInfo) {
         orig_CNCopyCurrentNetworkInfo = networkInfo;
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, networkInfo, hook_CNCopyCurrentNetworkInfo, nil);
+        LCGlobalRebindAdd(networkInfo, (void *)hook_CNCopyCurrentNetworkInfo, NULL);
     }
     LCLaunchLog(@"LocationGate", @"installed asked=%d denied=%d hotspot=%d captive=%d", gAsked, gDenied, fetchCurrent != NULL, networkInfo != NULL);
 }

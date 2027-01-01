@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #import "../../litehook/src/litehook.h"
+#import "LCGlobalRebind.h"
 #import "LCMachOUtils.h"
 #import "LCDebugLog.h"
 #include "mach_excServer.h"
@@ -204,7 +205,7 @@ static const char *imagePathWithoutPrivatePrefix(const char *path) {
     return !strncmp(path, "/private/", 9) ? path + 8 : path;
 }
 
-static bool shouldFilterImageAPIs(const mach_header_u *header) {
+static bool shouldFilterImageAPIs(const mach_header_u *header, const char *imagePath) {
     // The rebinder must enumerate real images to install hooks on later libraries.
     return header != rebinderImage;
 }
@@ -256,16 +257,27 @@ typedef struct {
 
 static LCLoadedImage *loadedImages;
 static uint32_t loadedImageCount;
+static uint32_t loadedImageCapacity;
 static LCLoadedImage *visibleImages;
 static uint32_t visibleImageCount;
+static uint32_t visibleImageCapacity;
+static bool deferVisibleRebuild;
 static const struct mach_header *hostMainHeader;
 static pthread_mutex_t imageRecordsLock = PTHREAD_MUTEX_INITIALIZER;
 
+static void ensureVisibleImageCapacity(uint32_t needed) {
+    if (needed <= visibleImageCapacity) return;
+    uint32_t newCap = visibleImageCapacity == 0 ? 512 : visibleImageCapacity;
+    while (newCap < needed) newCap *= 2;
+    LCLoadedImage *updated = realloc(visibleImages, newCap * sizeof(LCLoadedImage));
+    if (!updated) abort();
+    visibleImages = updated;
+    visibleImageCapacity = newCap;
+}
+
 // Called only when dyld adds/removes an image, never during an app's image queries.
 static void rebuildVisibleImages(void) {
-    LCLoadedImage *updated = realloc(visibleImages, loadedImageCount * sizeof(LCLoadedImage));
-    if (loadedImageCount && !updated) abort();
-    visibleImages = updated;
+    ensureVisibleImageCapacity(loadedImageCount);
     visibleImageCount = 0;
     LCLoadedImage guest = {};
     for (uint32_t i = 0; i < loadedImageCount; i++) {
@@ -281,23 +293,24 @@ static void rebuildVisibleImages(void) {
 }
 
 static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
-    const char *name = NULL;
+    static __thread uint32_t tlsHint = 0;
     uint32_t index = 0;
-    for (uint32_t count = orig_dyld_image_count(); index < count; index++) {
-        if (orig_dyld_get_image_header(index) == header) { name = orig_dyld_get_image_name(index); break; }
-    }
+    const char *name = LCGlobalRebindFindImageNameWithHint(header, &index, &tlsHint);
     if (!name) return;
+    bool isSystemImage = (strncmp(name, "/System/", 8) == 0 || strncmp(name, "/usr/lib/", 9) == 0);
     // Resolve once at the load boundary, including aliases used by dlopen.
     char resolved[PATH_MAX];
-    const char *path = imagePathWithoutPrivatePrefix(realpath(name, resolved) ?: name);
-    bool isGuest = guestExecutablePath && !strcmp(path, imagePathWithoutPrivatePrefix(guestExecutablePath));
+    const char *path = isSystemImage ? name : imagePathWithoutPrivatePrefix(realpath(name, resolved) ?: name);
+    bool isGuest = !isSystemImage && guestExecutablePath && !strcmp(path, imagePathWithoutPrivatePrefix(guestExecutablePath));
     bool hidden = false;
-    if (filterLoadedImages && header != hostMainHeader) {
+    if (!isSystemImage && filterLoadedImages && header != hostMainHeader) {
         const char *host = imagePathWithoutPrivatePrefix(lcMainBundlePath);
         size_t hostLength = strlen(host);
-        hidden = (!strncmp(path, host, hostLength) && path[hostLength] == '/') || strstr(path, "/procursus/") ||
-            [hiddenPluginPaths containsObject:@(path)] ||
-            [hiddenPluginPaths containsObject:@(imagePathWithoutPrivatePrefix(name))];
+        hidden = (!strncmp(path, host, hostLength) && path[hostLength] == '/') || strstr(path, "/procursus/") != NULL;
+        if (!hidden && hiddenPluginPaths.count > 0) {
+            hidden = [hiddenPluginPaths containsObject:@(path)] ||
+                     [hiddenPluginPaths containsObject:@(imagePathWithoutPrivatePrefix(name))];
+        }
     }
     LCLoadedImage image = {header, slide, name, hidden};
     pthread_mutex_lock(&imageRecordsLock);
@@ -308,14 +321,28 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
     }
     uint32_t slot = 0;
     while (slot < loadedImageCount && loadedImages[slot].header != header) slot++;
-    if (slot == loadedImageCount) {
-        LCLoadedImage *updated = realloc(loadedImages, (loadedImageCount + 1) * sizeof(LCLoadedImage));
-        if (!updated) abort();
-        loadedImages = updated;
+    bool isNewSlot = (slot == loadedImageCount);
+    if (isNewSlot) {
+        if (loadedImageCount >= loadedImageCapacity) {
+            uint32_t newCap = loadedImageCapacity == 0 ? 512 : loadedImageCapacity * 2;
+            LCLoadedImage *updated = realloc(loadedImages, newCap * sizeof(LCLoadedImage));
+            if (!updated) abort();
+            loadedImages = updated;
+            loadedImageCapacity = newCap;
+        }
         loadedImageCount++;
     }
     loadedImages[slot] = image;
-    rebuildVisibleImages();
+    if (!deferVisibleRebuild) {
+        if (isNewSlot && !isGuest && header != hostMainHeader) {
+            if (!filterLoadedImages || !hidden) {
+                ensureVisibleImageCapacity(visibleImageCount + 1);
+                visibleImages[visibleImageCount++] = image;
+            }
+        } else {
+            rebuildVisibleImages();
+        }
+    }
     pthread_mutex_unlock(&imageRecordsLock);
     // Add-image notifications precede embedded framework/dylib initializers, so a
     // self-check reading LC_ENCRYPTION_INFO already sees the App Store cryptid.
@@ -323,7 +350,7 @@ static void guestImageAdded(const struct mach_header *header, intptr_t slide) {
     // single-pass LCPatchGuestMachOHeaderInMemory() path; a prior cryptid-only
     // VM_PROT_COPY + PROT_READ pass on page 0 breaks the later MH_EXECUTE re-protect
     // on iOS 27 TXM and leaves the main executable as MH_DYLIB.
-    if (filterLoadedImages && !hidden && !isGuest && LCIsGuestBundleImagePath(path)) {
+    if (!isSystemImage && filterLoadedImages && !hidden && !isGuest && LCIsGuestBundleImagePath(path)) {
         LCPatchGuestImageInMemory(header, false);
     }
 }
@@ -368,6 +395,10 @@ void* hook_dlsym(void * __handle, const char * __symbol) {
         void* ans = orig_dlsym(__handle, __symbol);
         if(!ans) {
             return 0;
+        }
+        void *rebound = LCGlobalRebindLookupDlsym(ans, __builtin_return_address(0));
+        if (rebound) {
+            return rebound;
         }
         for(int i = 0; i < gRebindCount; i++) {
             global_rebind rebind = gRebinds[i];
@@ -636,7 +667,7 @@ void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVer
     LCSetGuestExecutablePath(NSBundle.mainBundle.executablePath.fileSystemRepresentation);
     
     // hook dlsym to solve RTLD_MAIN_ONLY, hook other functions to hide LiveContainer itself
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, dlsym, hook_dlsym, nil);
+    LCGlobalRebindAdd((void *)dlsym, (void *)hook_dlsym, NULL);
     if(hideLiveContainer) {
         // Keep real paths intact: Bundle/Core Data and dependency resolution need them.
         NSString *guestPath = NSBundle.mainBundle.bundlePath;
@@ -666,13 +697,20 @@ void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVer
     filterLoadedImages = hideLiveContainer;
     hostMainHeader = orig_dyld_get_image_header(lcImageIndex);
     // Registration reports existing images too; future notifications precede their initializers.
+    pthread_mutex_lock(&imageRecordsLock);
+    deferVisibleRebuild = true;
+    pthread_mutex_unlock(&imageRecordsLock);
     _dyld_register_func_for_add_image(guestImageAdded);
+    pthread_mutex_lock(&imageRecordsLock);
+    deferVisibleRebuild = false;
+    rebuildVisibleImages();
+    pthread_mutex_unlock(&imageRecordsLock);
     _dyld_register_func_for_remove_image(guestImageRemoved);
     if (hideLiveContainer) {
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, _dyld_image_count, hook_dyld_image_count, shouldFilterImageAPIs);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, _dyld_get_image_header, hook_dyld_get_image_header, shouldFilterImageAPIs);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, _dyld_get_image_vmaddr_slide, hook_dyld_get_image_vmaddr_slide, shouldFilterImageAPIs);
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, _dyld_get_image_name, hook_dyld_get_image_name, shouldFilterImageAPIs);
+        LCGlobalRebindAdd((void *)_dyld_image_count, (void *)hook_dyld_image_count, shouldFilterImageAPIs);
+        LCGlobalRebindAdd((void *)_dyld_get_image_header, (void *)hook_dyld_get_image_header, shouldFilterImageAPIs);
+        LCGlobalRebindAdd((void *)_dyld_get_image_vmaddr_slide, (void *)hook_dyld_get_image_vmaddr_slide, shouldFilterImageAPIs);
+        LCGlobalRebindAdd((void *)_dyld_get_image_name, (void *)hook_dyld_get_image_name, shouldFilterImageAPIs);
     }
     
     appExecutableFileTypeOverwritten = !hideLiveContainer;
@@ -688,7 +726,7 @@ void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVer
     
     hookedDlopen = hookDlopen;
     if(hookDlopen) {
-        litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, dlopen, jitless_hook_dlopen, nil);
+        LCGlobalRebindAdd((void *)dlopen, (void *)jitless_hook_dlopen, NULL);
     }
     
 #if TARGET_OS_MACCATALYST || TARGET_OS_SIMULATOR
